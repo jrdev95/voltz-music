@@ -1,0 +1,42 @@
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.compose.compiler)
+}
+
+android {
+    namespace = "player.app"
+    compileSdk = libs.versions.compileSdk.get().toInt()
+
+    defaultConfig {
+        // Definitivo: mudar equivale a criar outro app.
+        applicationId = "app.voltz.music"
+        minSdk = libs.versions.minSdk.get().toInt()
+        targetSdk = libs.versions.targetSdk.get().toInt()
+        versionCode = 8
+        versionName = "0.2.1"
+    }
+    buildTypes {
+        // Assinada com a chave de teste para instalar por cima. A chave definitiva vem antes da distribuição.
+        release { signingConfig = signingConfigs.getByName("debug") }
+    }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation(project(":core:data"))
+    implementation(project(":core:domain"))
+    implementation(project(":core:dsp"))
+    implementation(project(":design-system"))
+    implementation(project(":features"))
+    implementation(project(":platform:audio-android"))
+    implementation(project(":platform:library-android"))
+    implementation(libs.activity.compose)
+    implementation(libs.koin.android)
+}

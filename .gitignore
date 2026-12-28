@@ -1,0 +1,14 @@
+.gradle/
+.kotlin/
+.idea/
+build/
+local.properties
+*.apk
+*.aab
+*.jks
+*.keystore
+# Material de terceiros, só para consulta local
+referencias/
+
+# Gerado por lab-soloist/nativo/preparar.py
+/lab-soloist/gerado/
