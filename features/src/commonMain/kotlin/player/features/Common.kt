@@ -124,7 +124,7 @@ internal fun TrackMenu(track: Track, isFavorite: Boolean, actions: TrackActions,
     )
 }
 
-internal fun goTo(track: Track, navigator: Navigator): List<MenuOption> = listOfNotNull(
+internal fun goTo(track: Track, navigator: Navigator): List<MenuOption> = if (track.isSpotify) emptyList() else listOfNotNull(
     track.albumId?.takeIf { track.album != null }?.let { MenuOption("Ir para o álbum") { navigator.replaceOverlay(Screen.AlbumDetail(it)) } },
     track.artist?.let { MenuOption("Ir para o artista") { navigator.replaceOverlay(Screen.ArtistDetail(it)) } },
 )

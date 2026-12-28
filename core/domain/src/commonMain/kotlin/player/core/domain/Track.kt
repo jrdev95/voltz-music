@@ -1,9 +1,9 @@
 package player.core.domain
 
 /**
- * Uma música da biblioteca local.
+ * Uma música da biblioteca local ou do Spotify.
  *
- * [id] é nosso e não muda quando o arquivo é renomeado ou movido. Campos nulos são desconhecidos.
+ * Nas locais, [id] é nosso e não muda quando o arquivo é renomeado ou movido. Campos nulos são desconhecidos.
  */
 data class Track(
     val id: Long,
@@ -18,7 +18,11 @@ data class Track(
     val year: Int?,
     val durationMs: Long,
     val addedAtSeconds: Long,
-)
+    /** Só nas músicas do Spotify. As locais têm a capa no próprio arquivo. */
+    val coverUrl: String? = null,
+) {
+    val isSpotify: Boolean get() = uri.startsWith("spotify:")
+}
 
 data class Album(
     val id: Long,

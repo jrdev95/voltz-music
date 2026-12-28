@@ -12,7 +12,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
 import java.util.concurrent.Executors
 
-/** Capas para a notificação e a tela de bloqueio, tiradas do arquivo da música pelo próprio Android. */
+/** Capas para a notificação e a tela de bloqueio, tiradas do arquivo da música pelo próprio Android, ou baixadas do Spotify. */
 @OptIn(UnstableApi::class)
 internal class ArtworkBitmapLoader(private val context: Context) : BitmapLoader {
     private val executor = MoreExecutors.listeningDecorator(Executors.newSingleThreadExecutor())
@@ -22,7 +22,8 @@ internal class ArtworkBitmapLoader(private val context: Context) : BitmapLoader 
     override fun decodeBitmap(data: ByteArray): ListenableFuture<Bitmap> = decoder.decodeBitmap(data)
 
     override fun loadBitmap(uri: Uri): ListenableFuture<Bitmap> =
-        executor.submit<Bitmap> { context.contentResolver.loadThumbnail(uri, Size(SIZE_PX, SIZE_PX), null) }
+        if (uri.scheme == "https") decoder.loadBitmap(uri)
+        else executor.submit<Bitmap> { context.contentResolver.loadThumbnail(uri, Size(SIZE_PX, SIZE_PX), null) }
 
     private companion object { const val SIZE_PX = 640 }
 }

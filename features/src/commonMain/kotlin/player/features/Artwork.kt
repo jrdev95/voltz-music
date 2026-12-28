@@ -24,23 +24,35 @@ import androidx.compose.ui.unit.dp
 import player.core.domain.Track
 import player.designsystem.PlayerIcons
 
-/** Busca a capa de uma música. Cada plataforma tem o seu. */
+/** De onde vem uma capa: do arquivo [uri] ou, nas do Spotify, de [url]. */
+data class Cover(val uri: String, val url: String? = null)
+
+/** Busca capas. Cada plataforma tem o seu. */
 interface ArtworkLoader {
     /** A capa, se já estiver na memória. */
-    fun cached(track: Track, large: Boolean): ImageBitmap?
+    fun cached(cover: Cover, large: Boolean): ImageBitmap?
 
-    /** Nulo quando a música não tem capa. */
-    suspend fun load(track: Track, large: Boolean): ImageBitmap?
+    /** Nulo quando não há capa. */
+    suspend fun load(cover: Cover, large: Boolean): ImageBitmap?
 }
 
 internal val LocalArtworkLoader = staticCompositionLocalOf<ArtworkLoader> { error("Sem carregador de capas") }
 
 @Composable
-internal fun Artwork(track: Track?, modifier: Modifier, corner: Dp = 8.dp, large: Boolean = false) {
+internal fun Artwork(track: Track?, modifier: Modifier, corner: Dp = 8.dp, large: Boolean = false) = Artwork(
+    track?.let { Cover(it.uri, it.coverUrl) },
+    modifier,
+    // Limite de arredondamento que o Spotify impõe às capas dele.
+    if (track?.isSpotify == true) corner.coerceAtMost(if (large) 8.dp else 4.dp) else corner,
+    large,
+)
+
+@Composable
+internal fun Artwork(cover: Cover?, modifier: Modifier, corner: Dp, large: Boolean = false) {
     val loader = LocalArtworkLoader.current
-    var image by remember(track?.uri, large) { mutableStateOf(track?.let { loader.cached(it, large) }) }
-    LaunchedEffect(track?.uri, large) {
-        if (image == null && track != null) image = loader.load(track, large)
+    var image by remember(cover, large) { mutableStateOf(cover?.let { loader.cached(it, large) }) }
+    LaunchedEffect(cover, large) {
+        if (image == null && cover != null) image = loader.load(cover, large)
     }
     Box(
         modifier.clip(RoundedCornerShape(corner)).background(MaterialTheme.colorScheme.surfaceVariant),

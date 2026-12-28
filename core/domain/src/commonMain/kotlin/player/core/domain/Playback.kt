@@ -30,13 +30,19 @@ interface PlayerController {
 
 enum class RepeatMode { OFF, ALL, ONE }
 
+enum class PlaybackSource { LOCAL, SPOTIFY }
+
 data class PlayerState(
     val queue: PlayQueue = PlayQueue(),
     /** A música está tocando ou prestes a tocar. */
     val isPlaying: Boolean = false,
     val repeat: RepeatMode = RepeatMode.OFF,
     val error: String? = null,
+    val source: PlaybackSource = PlaybackSource.LOCAL,
 ) {
+    /** O Spotify não deixa tirar nem reordenar músicas da fila. */
+    val canEditQueue: Boolean get() = source == PlaybackSource.LOCAL
+
     val current: Track? get() = queue.current?.track
     val shuffle: Boolean get() = queue.shuffled
 }

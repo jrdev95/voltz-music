@@ -6,7 +6,7 @@ O que está marcado como **confirmado** foi conferido hoje na documentação ou 
 
 ## 1. O que será construído
 
-Um player de música para Android que toca a biblioteca do próprio aparelho, sem conta e sem internet. Tem equalizador próprio, letras e três temas independentes: HyperOS (vidro), Nothing e Material 3 Expressive. Depois vêm o app para Galaxy Watch 7 e a versão para Windows e Linux.
+Um player de música para Android que toca a biblioteca do próprio aparelho, sem conta e sem internet. Quem tem Premium pode tocar também o Spotify, em uma área separada. Tem equalizador próprio, letras e três temas independentes: HyperOS (vidro), Nothing e Material 3 Expressive. Depois vêm o app para Galaxy Watch 7 e a versão para Windows e Linux.
 
 | Item | Decisão |
 |---|---|
@@ -34,7 +34,16 @@ O **Soloist** é um player oficial do Spotify, sem interface própria, liberado 
 - Não integrar com conteúdo de outro serviço. A área do Spotify fica separada da biblioteca local, o que reduz o risco, mas não o elimina.
 - **Equalizador:** funciona tecnicamente, pois o som passa pelo app. Os termos proíbem modificar o conteúdo e não dizem se um equalizador conta. Fica desligado no Spotify até você decidir.
 
-**Decidido em 28/12/2026:** o teste no S24 Ultra passou, então o Soloist é o caminho do Spotify. Ele entra **dentro do próprio player** na etapa 5, sem um segundo app. O `lab-soloist` é descartável e sai do projeto quando a ponte for integrada.
+**Decidido em 28/12/2026:** o teste no S24 Ultra passou, então o Soloist é o caminho do Spotify. Ele fica **dentro do próprio player**, sem um segundo app. A integração foi adiantada da etapa 5 a pedido do usuário, e o `lab-soloist` saiu do projeto.
+
+**Como funciona**
+- `platform/spotify-android` roda o programa oficial, sem alteração, como um processo do app. A ponte em C entrega ao Android o som e a lista de redes.
+- A Web API busca músicas e escolhe o que tocar. Pausar, pular e avançar vão direto ao Soloist, por um canal que só existe dentro do aparelho.
+- Uma só notificação e os botões do fone comandam a fonte que tocou por último. Uma fonte pausa a outra, e as filas não se misturam.
+- O login usa a página oficial, sem Client secret. Os tokens ficam cifrados pelo Android Keystore, e a chave do Soloist fica com o próprio Soloist, na área privada do app.
+- Parado por 5 minutos, o Soloist desliga. Ao tocar de novo, volta ao mesmo ponto.
+
+**Antes de distribuir:** incluir o logotipo oficial na área do Spotify, os avisos de licença das bibliotecas do Debian e confirmar com o Spotify o uso do Soloist no Android.
 
 Se o Soloist deixar de funcionar no Android, o plano B é o app do Spotify tocar em segundo plano, comandado pela nossa tela. Não usaremos o librespot, que imita o protocolo sem autorização.
 
@@ -83,7 +92,7 @@ platform/
   library-android/ leitura das músicas do aparelho
 design-system/    os três temas, componentes e transições
 features/         telas: player, biblioteca, busca, equalizador, letras, ajustes
-providers/        Spotify e servidor próprio (etapas 5 e 9)
+providers/        servidor próprio (etapa 9). O Spotify fica em platform/spotify-android
 ```
 
 **Regras de dependência**
@@ -250,7 +259,7 @@ Permissões, leitura das músicas, fila, aleatório, repetição, reprodução s
 
 | Critério | Resultado |
 |---|---|
-| Modo avião | Confirmado. O app nem pede a permissão de internet |
+| Modo avião | Confirmado. Desde a 0.3.0 o app pede a permissão de internet, usada só na área do Spotify |
 | Fechar nos recentes | Tocando, a música continua. Pausada, o serviço e a notificação encerram |
 | Continuar de onde parou | Confirmado, inclusive pelo botão do fone com o processo morto. Em queda repentina, perde no máximo 15 s |
 | Sem pausa entre faixas | Confirmado: um FLAC cortado em dois saiu sem faltar nem sobrar amostra, em teste automático |
@@ -273,7 +282,7 @@ Equalizador gráfico, predefinições, pré-amplificação, limiter, perfis por 
 
 | Etapa | Conteúdo |
 |---|---|
-| 5. Spotify | Busca, playlists e reprodução |
+| 5. Spotify | Busca, playlists e reprodução. **Adiantada**, na versão 0.3.0: testada com um Spotify simulado, e o usuário confirmou que tocou no S24 Ultra |
 | 6. Áudio avançado | Paramétrico, compressor, espectro, crossfade, ALAC, AIFF e letras online |
 | 7. Relógio, fase 1 | Controle do celular, com tema sincronizado |
 | 8. Relógio, fase 2 | Reprodução no próprio relógio |

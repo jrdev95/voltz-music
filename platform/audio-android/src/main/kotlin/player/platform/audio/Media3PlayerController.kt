@@ -95,7 +95,7 @@ class Media3PlayerController(
 
     private fun start() {
         if (player.mediaItemCount == 0) return
-        connectService()
+        keepAlive()
         failures = 0
         Util.handlePlayButtonAction(player)
     }
@@ -167,14 +167,14 @@ class Media3PlayerController(
     }
 
     /** O serviço mantém o app vivo com a tela apagada e publica os controles. Só existe quando há o que tocar. */
-    private fun connectService() {
+    fun keepAlive() {
         if (service != null) return
         val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
         service = MediaController.Builder(context, token).buildAsync()
     }
 
     /** Solta o serviço e os recursos de áudio. A fila e a posição ficam. */
-    internal fun releaseService() {
+    fun releaseService() {
         service?.let(MediaController::releaseFuture)
         service = null
         player.stop()

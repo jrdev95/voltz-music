@@ -1,7 +1,9 @@
 package player.app
 
+import android.Manifest
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
@@ -15,6 +17,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Modifier
@@ -32,25 +35,32 @@ import player.features.rememberNavigator
 import player.platform.audio.AudioEngine
 import player.platform.audio.Media3PlayerController
 import player.platform.library.MediaStoreLibrary
+import player.platform.spotify.Spotify
 
 class MainActivity : ComponentActivity() {
     private val services: PlayerServices by inject()
     private val controller: Media3PlayerController by inject()
     private val library: LibraryRepository by inject()
+    private val spotify: Spotify by inject()
     private val processScope: CoroutineScope by inject()
 
     private var access by mutableStateOf(LibraryAccess.NOT_ASKED)
     private var reading by mutableStateOf(false)
+    private val choices by lazy { getSharedPreferences("app", MODE_PRIVATE) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) finishSpotifySignIn(intent)
         setContent {
             val navigator = rememberNavigator()
             BackHandler(enabled = navigator.canGoBack, onBack = navigator::back)
             val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
                 if (granted) openLibrary() else access = LibraryAccess.DENIED
             }
+            var showWelcome by rememberSaveable { mutableStateOf(!choices.getBoolean(WELCOMED, false)) }
+            // Sem esta permissão o app do Spotify não acha o aparelho. Recusada, a tentativa segue e a tela explica o que fazer.
+            val localNetwork = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { spotify.startPairing() }
             PlayerTheme {
                 PlayerApp(
                     services = services,
@@ -66,10 +76,30 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     scope = processScope,
-                    diagnostics = { Diagnostics(controller.engine, it) },
+                    showWelcome = showWelcome,
+                    onWelcomeDone = {
+                        choices.edit().putBoolean(WELCOMED, true).apply()
+                        showWelcome = false
+                    },
+                    pairSpotify = {
+                        if (Build.VERSION.SDK_INT >= 37) localNetwork.launch(Manifest.permission.ACCESS_LOCAL_NETWORK) else spotify.startPairing()
+                    },
+                    diagnostics = { Diagnostics(controller.engine, spotify, it) },
                 )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        finishSpotifySignIn(intent)
+    }
+
+    private fun finishSpotifySignIn(intent: Intent) {
+        // Reaberto pelos recentes, o Android repete o endereço de um login que já terminou.
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        val answer = intent.data ?: return
+        if (answer.toString().startsWith(spotify.redirectUri)) spotify.finishSignIn(answer)
     }
 
     override fun onStart() {
@@ -90,17 +120,21 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    private companion object { const val WELCOMED = "boas_vindas" }
 }
 
 @Composable
-private fun Diagnostics(engine: AudioEngine, modifier: Modifier) {
+private fun Diagnostics(engine: AudioEngine, spotify: Spotify, modifier: Modifier) {
     var equalizer by remember { mutableStateOf(engine.equalizerSettings) }
     var snapshot by remember { mutableStateOf(engine.snapshot()) }
+    var sound by remember { mutableStateOf(spotify.soundReport()) }
     LaunchedEffect(engine) {
         while (true) {
             // Os quadros param com a tela apagada: não há ninguém para ler as medições.
             withFrameMillis { }
             snapshot = engine.snapshot()
+            sound = spotify.soundReport()
             delay(250)
         }
     }
@@ -111,7 +145,7 @@ private fun Diagnostics(engine: AudioEngine, modifier: Modifier) {
             equalizer = it
             engine.equalizerSettings = it
         },
-        readings = snapshot.toReadings(equalizer.enabled),
+        readings = snapshot.toReadings(equalizer.enabled) + sound.toReadings(),
         resetMeter = engine::resetScreenOffMeter,
         modifier = modifier,
     )

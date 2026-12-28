@@ -12,8 +12,8 @@ android {
         applicationId = "app.voltz.music"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 8
-        versionName = "0.2.1"
+        versionCode = 9
+        versionName = "0.3.0"
     }
     buildTypes {
         // Assinada com a chave de teste para instalar por cima. A chave definitiva vem antes da distribuição.
@@ -22,6 +22,11 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+    // O Android só deixa executar programas que ele mesmo extraiu do APK, e o Soloist depende de um.
+    packaging.jniLibs {
+        useLegacyPackaging = true
+        keepDebugSymbols += "**/*.so"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -37,6 +42,8 @@ dependencies {
     implementation(project(":features"))
     implementation(project(":platform:audio-android"))
     implementation(project(":platform:library-android"))
+    implementation(project(":platform:spotify-android"))
     implementation(libs.activity.compose)
     implementation(libs.koin.android)
+    implementation(libs.media3.common)
 }

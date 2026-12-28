@@ -1,12 +1,18 @@
 # VoltzMusic
 
-Player de música para Android, com três temas independentes e equalizador próprio. Em construção: já toca a biblioteca do aparelho, sem internet, ainda sem o visual final.
+Player de música para Android, com três temas independentes e equalizador próprio. Em construção: já toca a biblioteca do aparelho, sem internet, e tem uma área do Spotify para contas Premium. Ainda sem o visual final.
 
 O plano completo está em [docs/arquitetura.md](docs/arquitetura.md). Os desenhos das telas estão em [mockups/](mockups/).
 
 ## Preparar
 
 - Android Studio, com o Android SDK 37 instalado.
+- Para o Spotify tocar no app, a ponte que roda o Soloist. Precisa do Python e do NDK 28.2.13676358, e baixa bibliotecas do Debian. Sem ela o app compila, mas a área do Spotify fica indisponível:
+
+  ```powershell
+  python platform/spotify-android/nativo/preparar.py "$env:LOCALAPPDATA/Android/Sdk/ndk/28.2.13676358"
+  ```
+
 - Um arquivo `local.properties` com o caminho do SDK. O Android Studio cria ao abrir o projeto.
 
 ## Comandos
@@ -31,11 +37,13 @@ O `dev` usa o Java que vem com o Android Studio. O APK fica em `app-android/buil
 | `core/dsp` | Processamento de áudio, sem Android |
 | `platform/audio-android` | Reprodução com Media3, em segundo plano |
 | `platform/library-android` | Leitura das músicas do aparelho |
+| `platform/spotify-android` | Login, API oficial e a ponte que roda o Soloist |
 | `design-system` | Temas e componentes |
 | `features` | Telas |
-| `lab-soloist` | Experimento com o Spotify, [à parte do player](lab-soloist/README.md) |
 
-`providers` entra na etapa que o usa.
+## Spotify
+
+Cada pessoa usa a própria conta Premium, o próprio Client ID e a própria chave do Soloist. O app pede os três, guarda só no aparelho e baixa o Soloist direto do Spotify. Nada disso faz parte deste repositório.
 
 ## Licença
 

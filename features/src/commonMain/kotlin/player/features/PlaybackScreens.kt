@@ -17,8 +17,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -39,9 +41,10 @@ import player.core.domain.PlayerState
 import player.core.domain.RepeatMode
 import player.core.domain.Track
 import player.designsystem.PlayerIcons
+import player.features.spotify.rememberSpotifyLink
 
 @Composable
-internal fun NowPlayingScreen(state: PlayerState, favorites: Set<Long>, actions: TrackActions) {
+internal fun NowPlayingScreen(state: PlayerState, actions: TrackActions) {
     val track = state.current
     if (track == null) {
         Column {
@@ -51,7 +54,8 @@ internal fun NowPlayingScreen(state: PlayerState, favorites: Set<Long>, actions:
         return
     }
     val player = actions.player
-    val isFavorite = track.id in favorites
+    val isFavorite by actions.services.favorite.state.collectAsState()
+    val openLink = rememberSpotifyLink()
     Column(Modifier.fillMaxSize().padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
             IconButton(onClick = actions.navigator::back) { Icon(PlayerIcons.Collapse, "Fechar o player") }
@@ -59,7 +63,8 @@ internal fun NowPlayingScreen(state: PlayerState, favorites: Set<Long>, actions:
                 IconButton(onClick = { actions.navigator.open(Screen.Queue) }) { Icon(PlayerIcons.Queue, "Fila") }
                 MoreMenu(
                     "Opções de ${track.title}",
-                    listOf(MenuOption("Adicionar à playlist") { actions.addToPlaylist(listOf(track)) }) + goTo(track, actions.navigator),
+                    if (track.isSpotify) listOf(MenuOption("Abrir no Spotify") { openLink(track.uri) })
+                    else listOf(MenuOption("Adicionar à playlist") { actions.addToPlaylist(listOf(track)) }) + goTo(track, actions.navigator),
                 )
             }
         }
@@ -76,14 +81,16 @@ internal fun NowPlayingScreen(state: PlayerState, favorites: Set<Long>, actions:
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            IconButton(onClick = { actions.setFavorite(track, !isFavorite) }) {
+            isFavorite?.let { isFavorite -> IconButton(onClick = actions.services.favorite::toggle) {
                 Icon(
                     if (isFavorite) PlayerIcons.Favorite else PlayerIcons.FavoriteOutline,
                     if (isFavorite) "Tirar das favoritas" else "Favoritar",
                     tint = if (isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                 )
-            }
+            } }
         }
+        // O Spotify pede que as músicas dele tenham crédito e um caminho para o app dele.
+        if (track.isSpotify) TextButton(onClick = { openLink(track.uri) }, Modifier.align(Alignment.Start)) { Text("Abrir no Spotify") }
         Progress(track, state, player)
         Row(
             Modifier.fillMaxWidth().padding(bottom = 32.dp),
@@ -173,7 +180,7 @@ internal fun QueueScreen(state: PlayerState, actions: TrackActions) {
     val list = rememberLazyListState(state.queue.index)
     Column {
         TopBar("Fila", actions.navigator) {
-            if (entries.isNotEmpty()) MoreMenu(
+            if (entries.isNotEmpty() && state.canEditQueue) MoreMenu(
                 "Opções da fila",
                 listOf(MenuOption("Salvar em uma playlist") { actions.addToPlaylist(entries.map { it.track }) }),
             )
@@ -190,10 +197,12 @@ internal fun QueueScreen(state: PlayerState, actions: TrackActions) {
             state = list,
         ) { entry, rowModifier, handle ->
             TrackRow(entry.track, entry.id == state.queue.current?.id, { actions.player.skipTo(entry.id) }, rowModifier) {
-                IconButton(onClick = { actions.player.removeFromQueue(entry.id) }) {
-                    Icon(PlayerIcons.Close, "Tirar ${entry.track.title} da fila")
+                if (state.canEditQueue) {
+                    IconButton(onClick = { actions.player.removeFromQueue(entry.id) }) {
+                        Icon(PlayerIcons.Close, "Tirar ${entry.track.title} da fila")
+                    }
+                    DragHandle(entry.track, handle)
                 }
-                DragHandle(entry.track, handle)
             }
         }
     }

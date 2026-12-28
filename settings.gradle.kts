@@ -23,7 +23,7 @@ include(
     ":core:dsp",
     ":platform:audio-android",
     ":platform:library-android",
+    ":platform:spotify-android",
     ":design-system",
     ":features",
 )
-include(":lab-soloist")

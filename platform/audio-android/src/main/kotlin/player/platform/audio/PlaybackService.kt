@@ -24,16 +24,22 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import player.core.domain.FavoritesRepository
+import player.core.domain.CurrentFavorite
+import player.core.domain.PlaybackSource
+import player.core.domain.SwitchingPlayer
 
-/** O aplicativo entrega ao serviço o player, que pertence ao processo. */
+/** O aplicativo entrega ao serviço os players, que pertencem ao processo. */
 interface PlaybackHost {
-    val playerController: Media3PlayerController
-    val favorites: FavoritesRepository
+    val localPlayer: Media3PlayerController
+
+    /** Obedece à fonte que tocou por último. */
+    val player: SwitchingPlayer
+    val spotifySessionPlayer: Player
+    val favorite: CurrentFavorite
+
+    /** Desliga os players parados. A fila e o ponto ficam. */
+    fun releasePlayers()
 }
 
 /** Mantém a música tocando com a tela apagada e publica os controles do sistema. */
@@ -45,16 +51,20 @@ class PlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
-        val session = MediaSession.Builder(this, ExternalControls(host.playerController))
+        val local = ExternalControls(host.localPlayer)
+        fun current() = if (host.player.source.value == PlaybackSource.LOCAL) local else host.spotifySessionPlayer
+        val session = MediaSession.Builder(this, current())
             .setCallback(Callback())
             .setBitmapLoader(CacheBitmapLoader(ArtworkBitmapLoader(this)))
             .apply { openAppIntent()?.let(::setSessionActivity) }
             .build()
         this.session = session
         scope.launch {
-            combine(host.playerController.state, host.favorites.observe()) { state, favorites ->
-                state.current?.let { it.id in favorites }
-            }.distinctUntilChanged().collect { isFavorite ->
+            // A mesma notificação passa a comandar a outra fonte.
+            host.player.source.collect { session.player = current() }
+        }
+        scope.launch {
+            host.favorite.state.collect { isFavorite ->
                 session.setMediaButtonPreferences(listOfNotNull(isFavorite?.let(::favoriteButton)))
             }
         }
@@ -65,8 +75,8 @@ class PlaybackService : MediaSessionService() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         // Fechar o app nos recentes não para a música. Pausada, não há por que manter a notificação.
         // isPlaybackOngoing não serve aqui: continua verdadeiro por 10 minutos depois da pausa.
-        if (host.playerController.state.value.isPlaying) return
-        host.playerController.releaseService()
+        if (host.player.state.value.isPlaying) return
+        host.releasePlayers()
         stopSelf()
     }
 
@@ -74,7 +84,7 @@ class PlaybackService : MediaSessionService() {
         scope.cancel()
         session?.release()
         session = null
-        host.playerController.releaseService()
+        host.releasePlayers()
         super.onDestroy()
     }
 
@@ -104,10 +114,7 @@ class PlaybackService : MediaSessionService() {
             customCommand: SessionCommand,
             args: Bundle,
         ): ListenableFuture<SessionResult> {
-            val track = host.playerController.state.value.current
-            if (customCommand == TOGGLE_FAVORITE && track != null) scope.launch {
-                host.favorites.set(track.id, track.id !in host.favorites.observe().first())
-            }
+            if (customCommand == TOGGLE_FAVORITE) host.favorite.toggle()
             return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
         }
 
@@ -119,7 +126,7 @@ class PlaybackService : MediaSessionService() {
         ): ListenableFuture<MediaItemsWithStartPosition> {
             val result = SettableFuture.create<MediaItemsWithStartPosition>()
             scope.launch {
-                val player = host.playerController
+                val player = host.localPlayer
                 val items = player.resumableItems()
                 if (items == null) result.setException(UnsupportedOperationException("Nenhuma fila salva"))
                 else result.set(MediaItemsWithStartPosition(items, player.state.value.queue.index, player.positionMs))
@@ -136,7 +143,7 @@ class PlaybackService : MediaSessionService() {
             val key = intent.mediaKey()
             if (key?.action == KeyEvent.ACTION_DOWN) {
                 val name = KeyEvent.keyCodeToString(key.keyCode).removePrefix("KEYCODE_")
-                host.playerController.engine.screenOffMeter.log("tecla $name, enviada por ${controllerInfo.packageName}")
+                host.localPlayer.engine.screenOffMeter.log("tecla $name, enviada por ${controllerInfo.packageName}")
             }
             return false
         }

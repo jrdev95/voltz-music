@@ -5,6 +5,7 @@ import player.features.diagnostics.Reading
 import player.platform.audio.AudioSnapshot
 import player.platform.audio.ScreenOffResult
 import player.platform.audio.pcmName
+import player.platform.spotify.SoundReport
 import java.util.Locale
 import kotlin.math.log10
 
@@ -49,6 +50,14 @@ internal fun AudioSnapshot.toReadings(equalizerOn: Boolean): List<Reading> = bui
     if (diary.isNotEmpty()) add(Reading("Diário", diary.joinToString("\n")))
     decoderName?.let { add(Reading("Decodificador", it)) }
     add(Reading("Aparelho", "${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}"))
+}
+
+internal fun SoundReport.toReadings(): List<Reading> = buildList {
+    if (format != null) {
+        add(Reading("Spotify: som recebido", listOfNotNull(format, quality?.let { "qualidade $it" }).joinToString(". ")))
+        add(Reading("Spotify: tocado", String.format(BRAZIL, "%.0f s, %d falhas, ritmo %s", playedSeconds, faults, pacePercent?.let { "$it%" } ?: "medindo")))
+    }
+    if (log.isNotEmpty()) add(Reading("Registro do Soloist", log.joinToString("\n")))
 }
 
 private fun kilohertz(hertz: Int) = String.format(BRAZIL, if (hertz % 1000 == 0) "%.0f kHz" else "%.1f kHz", hertz / 1000.0)

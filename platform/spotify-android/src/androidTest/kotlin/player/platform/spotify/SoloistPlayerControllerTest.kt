@@ -1,0 +1,262 @@
+package player.platform.spotify
+
+import android.content.Context
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import androidx.media3.common.Player
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import player.core.domain.RepeatMode
+import player.core.domain.SpotifyCollection
+import player.core.domain.SpotifyException
+
+/** Login, API e player contra um Spotify de mentira, porque o de verdade exige conta Premium. */
+@RunWith(AndroidJUnit4::class)
+class SoloistPlayerControllerTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val context: Context = instrumentation.targetContext
+    private val scope = CoroutineScope(Job() + Dispatchers.Main.immediate)
+
+    private class FakeSoloist : Soloist {
+        override var listener: Soloist.Listener? = null
+        override val deviceName = "Teste"
+        override var isRunning = false
+        val sent = mutableListOf<String>()
+        override fun start() {
+            isRunning = true
+            event("""{"type":"auth_state","logged_in":false}""")
+            event("""{"type":"auth_state","logged_in":true}""")
+        }
+        override fun stop() {
+            if (!isRunning) return
+            isRunning = false
+            listener?.onStopped(false)
+        }
+        override fun send(command: String, vararg fields: Pair<String, Any>): Boolean {
+            if (isRunning) sent += (listOf(command) + fields.map { it.second }).joinToString(" ")
+            return isRunning
+        }
+        fun event(text: String) = listener!!.onEvent(JSONObject(text))
+        fun state(status: String, id: String, positionMs: Long = 0) = event(
+            """{"type":"playback_state","status":"$status","item":{"uri":"spotify:track:$id","decorations":{"identity":{"name":"Musica $id"},"playback":{"duration_ms":200000}}},
+            "context":{"uri":"spotify:playlist:p"},"position":{"position_ms":$positionMs,"timestamp_ms":${System.currentTimeMillis()},"speed":0}}""",
+        )
+    }
+
+    private val requests = java.util.concurrent.CopyOnWriteArrayList<Pair<String, String>>()
+    private var refreshAnswer = 200 to """{"access_token":"novo","expires_in":3600}"""
+    private var accepted = "novo"
+    private val http = OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
+        val request = chain.request()
+        val body = Buffer().also { request.body?.writeTo(it) }.readUtf8()
+        requests += "${request.method} ${request.url.encodedPath}" to body
+        val (code, text) = when {
+            request.url.host == "accounts.spotify.com" -> refreshAnswer
+            request.header("Authorization") != "Bearer $accepted" -> 401 to "{}"
+            request.url.encodedPath.endsWith("/devices") -> 200 to """{"devices":[{"id":null,"name":"Teste"},{"id":"certo","name":"Teste"}]}"""
+            request.url.encodedPath.endsWith("/contains") -> 200 to "[true]"
+            else -> 204 to ""
+        }
+        Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code).message("x")
+            .body(text.toResponseBody("application/json".toMediaType())).build()
+    }).build()
+
+    private val soloist = FakeSoloist()
+    private val secrets = SecretStore(context)
+    private var signedOut: String? = null
+    private val auth = SpotifyAuth(http, secrets) { signedOut = it }
+    private val api = SpotifyApi(http, auth)
+    private lateinit var player: SoloistPlayerController
+    private val playlist = SpotifyCollection("spotify:playlist:p", "Lista", null, null)
+    private val second = spotifyTrack("spotify:track:2", "Musica 2", null, null, 200_000, null)
+
+    private fun <T> main(action: () -> T): T {
+        var result: Result<T>? = null
+        instrumentation.runOnMainSync { result = runCatching(action) }
+        return result!!.getOrThrow()
+    }
+
+    private fun await(what: String, condition: () -> Boolean) {
+        repeat(100) {
+            if (main(condition)) return
+            Thread.sleep(50)
+        }
+        throw AssertionError("não aconteceu: $what. Estado ${main { player.state.value }}, enviados ${soloist.sent}, pedidos $requests")
+    }
+
+    @Before
+    fun open() {
+        secrets["client_id"] = "cliente"
+        secrets["refresh_token"] = "guardado"
+        player = main { SoloistPlayerController(context, soloist, api, scope, {}, {}, {}) }
+    }
+
+    @After
+    fun close() {
+        main { player.release() }
+        scope.cancel()
+        context.getSharedPreferences("spotify_seguro", Context.MODE_PRIVATE).edit().clear().commit()
+    }
+
+    private fun playSecond() {
+        main { player.playCollection(playlist, second) }
+        // A tela mostra a escolhida na hora, antes de o Soloist responder.
+        assertTrue(main { player.state.value.isPlaying && player.state.value.current?.uri == second.uri })
+        await("pedido de tocar") { requests.any { it.first == "PUT /v1/me/player/play" } }
+        main { soloist.state("playing", "2", 5_000) }
+    }
+
+    @Test
+    fun playsTheChosenTrackInsideTheCollection() {
+        main { soloist.start(); soloist.state("paused", "1") }
+        playSecond()
+        val body = JSONObject(requests.last { it.first.startsWith("PUT") }.second)
+        assertEquals("spotify:playlist:p", body.getString("context_uri"))
+        assertEquals("spotify:track:2", body.getJSONObject("offset").getString("uri"))
+        assertEquals("Musica 2", main { player.state.value.current?.title })
+        assertNull(main { player.state.value.error })
+    }
+
+    @Test
+    fun oldTrackArrivingLateDoesNotReplaceTheChosenOne() {
+        main { soloist.start(); soloist.state("playing", "1") }
+        main { player.playCollection(playlist, second) }
+        main { soloist.state("playing", "1") }
+        assertEquals(second.uri, main { player.state.value.current?.uri })
+        await("pedido de tocar") { requests.any { it.first == "PUT /v1/me/player/play" } }
+        main { soloist.state("playing", "2") }
+        main { soloist.state("playing", "3") }
+        assertEquals("spotify:track:3", main { player.state.value.current?.uri })
+    }
+
+    @Test
+    fun controlsGoStraightToSoloist() {
+        playSecond()
+        main {
+            soloist.sent.clear()
+            soloist.event("""{"type":"queue_changed","upcoming":[{"uid":"a","item":{"uri":"spotify:track:3"}},{"uid":"b","item":{"uri":"spotify:track:4"}}]}""")
+            player.skipTo(player.state.value.queue.entries[2].id)
+            player.setRepeat(RepeatMode.ONE)
+            player.seekTo(9_000)
+            player.togglePlayback()
+        }
+        assertEquals(
+            listOf("skip_next", "skip_next", "set_repeat_context false", "set_repeat_track true", "seek 9000", "pause"),
+            soloist.sent,
+        )
+        assertFalse(main { player.state.value.isPlaying })
+        assertEquals(9_000L, main { player.positionMs })
+    }
+
+    @Test
+    fun resumesFromTheSamePointAfterSoloistStops() {
+        playSecond()
+        main { player.togglePlayback(); soloist.state("paused", "2", 42_000); soloist.stop() }
+        await("parada") { !player.state.value.isPlaying && player.state.value.current?.uri == second.uri }
+        requests.clear()
+        main { player.togglePlayback() }
+        await("retomada") { requests.any { it.first == "PUT /v1/me/player/play" } }
+        val body = JSONObject(requests.last().second)
+        assertEquals(42_000, body.getInt("position_ms"))
+        assertEquals("spotify:track:2", body.getJSONObject("offset").getString("uri"))
+    }
+
+    @Test
+    fun soloistDyingWhilePlayingShowsAnError() {
+        playSecond()
+        main { soloist.stop() }
+        await("erro") { player.state.value.error != null && !player.state.value.isPlaying }
+    }
+
+    @Test
+    fun anotherAppTakingTheSoundPauses() {
+        playSecond()
+        val manager = context.getSystemService(AudioManager::class.java)
+        val other = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN).setOnAudioFocusChangeListener { }.build()
+        main { manager.requestAudioFocus(other) }
+        await("pausa") { !player.state.value.isPlaying && "pause" in soloist.sent }
+        manager.abandonAudioFocusRequest(other)
+    }
+
+    @Test
+    fun notificationPlayerMirrorsAndCommands() {
+        playSecond()
+        main {
+            val session = player.sessionPlayer
+            assertEquals("Musica 2", session.mediaMetadata.title)
+            assertEquals(200_000L, session.duration)
+            assertTrue(session.isPlaying)
+            assertTrue(session.isCommandAvailable(Player.COMMAND_SEEK_TO_NEXT))
+            session.seekToNext()
+            session.seekTo(7_000)
+            session.pause()
+        }
+        assertTrue(soloist.sent.containsAll(listOf("skip_next", "seek 7000", "pause")))
+    }
+
+    @Test
+    fun closingHidesTheNotificationAndPlayingBringsItBack() {
+        playSecond()
+        main { player.togglePlayback(); player.release() }
+        await("parada") { player.sessionPlayer.playbackState == Player.STATE_IDLE }
+        assertEquals("Musica 2", main { player.sessionPlayer.mediaMetadata.title })
+        main { player.sessionPlayer.play() }
+        await("volta") { player.sessionPlayer.playbackState == Player.STATE_READY && player.sessionPlayer.playWhenReady }
+    }
+
+    @Test
+    fun refusedTokenIsRenewedOnceAndRevokedAccessSignsOut() = runBlocking {
+        assertTrue(api.isSaved("spotify:track:1"))
+        accepted = "outro"
+        refreshAnswer = 200 to """{"access_token":"outro","expires_in":3600,"refresh_token":"trocado"}"""
+        assertTrue(api.isSaved("spotify:track:1"))
+        assertEquals("trocado", secrets["refresh_token"])
+        accepted = "nenhum"
+        refreshAnswer = 503 to ""
+        assertTrue(runCatching { api.isSaved("spotify:track:1") }.exceptionOrNull() is SpotifyException)
+        assertTrue("falha do servidor não desconecta", auth.isSignedIn)
+        refreshAnswer = 400 to """{"error":"invalid_grant"}"""
+        assertTrue(runCatching { api.isSaved("spotify:track:1") }.exceptionOrNull() is SpotifyException)
+        assertFalse(auth.isSignedIn)
+        assertTrue(signedOut != null)
+    }
+
+    @Test
+    fun signInRejectsAnAnswerItDidNotAskFor() = runBlocking {
+        auth.signInUrl()
+        assertTrue(runCatching { auth.finishSignIn("codigo", "falso", null) }.isFailure)
+        assertTrue(requests.isEmpty())
+        refreshAnswer = 200 to """{"access_token":"a","expires_in":3600,"refresh_token":"r2"}"""
+        auth.finishSignIn("codigo", secrets["state"], null)
+        assertEquals("r2", secrets["refresh_token"])
+        assertTrue("code_verifier=" in requests.single().second)
+    }
+
+    @Test
+    fun secretsAreNotStoredInPlainText() {
+        val stored = context.getSharedPreferences("spotify_seguro", Context.MODE_PRIVATE).all.values.joinToString()
+        assertFalse("guardado" in stored)
+        assertEquals("guardado", SecretStore(context)["refresh_token"])
+    }
+}
