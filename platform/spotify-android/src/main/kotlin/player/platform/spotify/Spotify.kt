@@ -8,6 +8,7 @@ import android.net.Uri
 import androidx.media3.common.Player
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -20,6 +21,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import player.core.domain.SpotifyAccount
 import player.core.domain.SpotifyCatalog
+import player.core.domain.SpotifyEngine
 import player.core.domain.SpotifyException
 import player.core.domain.SpotifyPlayer
 import player.core.domain.SpotifyState
@@ -40,25 +42,30 @@ class Spotify(private val context: Context, private val scope: CoroutineScope, k
 
     @Volatile private var log = emptyList<String>()
     private val soloist = SoloistProcess(context, http.newBuilder().callTimeout(0, TimeUnit.SECONDS).build(), ::log)
-    private val auth = SpotifyAuth(http, SecretStore(context)) { reason -> mutable.update { it.copy(signedIn = false, error = reason) } }
+    private val secrets = SecretStore(context)
+    private val auth = SpotifyAuth(http, secrets) { reason -> mutable.update { it.copy(signedIn = false, error = reason) } }
+    private val librespot = LibrespotProcess(context, secrets, soloist.audio, ::log)
+    private val soundSignIn = SoundSignIn(http)
+    private var soundJob: Job? = null
+
+    /** O login do navegador terminou e o librespot está entrando com ele. */
+    private var entering = false
     private val api = SpotifyApi(http, auth)
+
+    private val engines = Engines(if (savedEngine() == SpotifyEngine.LIBRESPOT) librespot else soloist)
 
     private val mutable: MutableStateFlow<SpotifyState> = MutableStateFlow(
         SpotifyState(
-            supported = soloist.files.isSupported,
             installed = soloist.files.isInstalled,
             daysLeft = soloist.files.daysLeft,
             keySaved = saved.getBoolean(KEY_SAVED, false),
-            paired = saved.getBoolean(PAIRED, false),
             deviceName = soloist.deviceName,
-        ),
+        ).with(savedEngine()),
     )
     override val state: StateFlow<SpotifyState> = mutable.asStateFlow()
     override val redirectUri = SpotifyAuth.REDIRECT_URI
 
-    private val controller = SoloistPlayerController(context, soloist, api, scope, keepAlive, ::loginChanged) {
-        mutable.update { it.copy(daysLeft = 0) }
-    }
+    private val controller = SoloistPlayerController(context, engines, api, scope, keepAlive, ::loginChanged, ::stopped)
     val player: SpotifyPlayer get() = controller
     val sessionPlayer: Player get() = controller.sessionPlayer
     val catalog: SpotifyCatalog get() = api
@@ -77,15 +84,33 @@ class Spotify(private val context: Context, private val scope: CoroutineScope, k
     override fun signInUrl(): String? = auth.signInUrl()
 
     /** Chamado quando o navegador devolve a pessoa ao app. */
-    fun finishSignIn(answer: Uri) = work("Entrando no Spotify") {
+    fun finishSignIn(answer: Uri) {
+        // O login do som chega por outro caminho: este endereço só traz o app para a frente.
+        if (answer.getQueryParameter(SoundSignIn.DONE) == null) finishAccountSignIn(answer)
+    }
+
+    private fun finishAccountSignIn(answer: Uri) = work("Entrando no Spotify") {
         auth.finishSignIn(answer.getQueryParameter("code"), answer.getQueryParameter("state"), answer.getQueryParameter("error"))
         mutable.update { it.copy(signedIn = true, needsNewSignIn = false) }
     }
 
     override fun signOut() {
+        stopPairing()
         controller.release()
         auth.signOut()
-        mutable.update { it.copy(signedIn = false) }
+        // Esta entrada está guardada pelo app, então sai junto. A do Soloist fica com ele.
+        librespot.forget()
+        mutable.update { it.copy(signedIn = false).with(it.engine) }
+    }
+
+    override fun chooseEngine(engine: SpotifyEngine) {
+        if (engine == state.value.engine || state.value.busy != null) return
+        stopPairing()
+        controller.release()
+        saved.edit().putString(ENGINE, engine.name).apply()
+        engines.use(if (engine == SpotifyEngine.LIBRESPOT) librespot else soloist)
+        controller.dismissError()
+        mutable.update { it.copy(error = null).with(engine) }
     }
 
     override fun install() = work("Baixando do Spotify") {
@@ -111,18 +136,48 @@ class Spotify(private val context: Context, private val scope: CoroutineScope, k
         if (controller.isLoggedIn) return mutable.update { it.copy(paired = true, error = null) }
         mutable.update { it.copy(pairing = true, error = null) }
         context.startForegroundService(Intent(context, PairingService::class.java))
-        soloist.start()
+        engines.start()
+    }
+
+    override fun startSoundSignIn(): String? {
+        stopPairing()
+        controller.release()
+        controller.dismissError()
+        val page = try {
+            soundSignIn.open()
+        } catch (e: IOException) {
+            log("login do som: ${e.message}")
+            fail("Outro app está usando o endereço do login. Feche outros players do Spotify e tente de novo.")
+            return null
+        }
+        mutable.update { it.copy(authorizing = true, error = null) }
+        // Em segundo plano, com o navegador na frente, o Android congelaria o app antes da resposta.
+        context.startForegroundService(Intent(context, PairingService::class.java))
+        soundJob = scope.launch {
+            try {
+                val token = soundSignIn.await()
+                entering = true
+                librespot.enter(token)
+                // Daqui em diante quem responde é o motor, em loginChanged ou stopped.
+            } catch (e: SpotifyException) {
+                mutable.update { it.copy(authorizing = false, error = e.message) }
+            }
+        }
+        return page
     }
 
     override fun stopPairing() {
-        if (!state.value.pairing) return
-        mutable.update { it.copy(pairing = false) }
-        if (!state.value.paired) soloist.stop()
+        if (!state.value.pairing && !state.value.authorizing) return
+        soundSignIn.close()
+        soundJob?.cancel()
+        entering = false
+        mutable.update { it.copy(pairing = false, authorizing = false) }
+        if (!state.value.paired) engines.stop()
     }
 
     override fun dismissError() = mutable.update { it.copy(error = null) }
 
-    /** Desliga o Soloist. Chamado quando o app fecha sem música. */
+    /** Desliga o motor. Chamado quando o app fecha sem música. */
     fun release() = controller.release()
 
     fun soundReport() = SoundReport(
@@ -146,9 +201,35 @@ class Spotify(private val context: Context, private val scope: CoroutineScope, k
     private fun loginChanged(loggedIn: Boolean) {
         // Ao ligar, ele diz "fora da conta" por um instante antes de restaurar a sessão. Só a entrada é definitiva.
         if (!loggedIn) return
-        saved.edit().putBoolean(PAIRED, true).apply()
+        if (state.value.engine == SpotifyEngine.SOLOIST) saved.edit().putBoolean(PAIRED, true).apply()
         mutable.update { it.copy(paired = true) }
         stopPairing()
+    }
+
+    private fun stopped(expired: Boolean) {
+        if (expired) mutable.update { it.copy(daysLeft = 0) }
+        // O librespot pode ter esquecido uma entrada que o Spotify recusou.
+        mutable.update { it.with(it.engine) }
+        if (entering) {
+            entering = false
+            // A recusa já aparece explicada no passo.
+            val message = if (librespot.wasRefused) null else "O Spotify não respondeu. Confira a internet e tente de novo."
+            mutable.update { it.copy(authorizing = false, error = message) }
+        }
+        if (state.value.pairing) {
+            mutable.update { it.copy(pairing = false, error = "A conexão não deu certo. Confira o Wi-Fi e tente de novo.") }
+        }
+    }
+
+    private fun savedEngine() = SpotifyEngine.entries.find { it.name == saved.getString(ENGINE, null) } ?: SpotifyEngine.SOLOIST
+
+    /** Cada motor tem a própria conexão com a conta. */
+    private fun SpotifyState.with(engine: SpotifyEngine) = when (engine) {
+        SpotifyEngine.SOLOIST -> copy(engine = engine, supported = soloist.files.isSupported, paired = saved.getBoolean(PAIRED, false), soundRefused = false)
+        SpotifyEngine.LIBRESPOT -> copy(
+            engine = engine, supported = librespot.isSupported, soundRefused = librespot.wasRefused,
+            paired = librespot.isPaired,
+        )
     }
 
     private fun fail(message: String?) = mutable.update { it.copy(error = message) }
@@ -179,6 +260,7 @@ class Spotify(private val context: Context, private val scope: CoroutineScope, k
     private companion object {
         const val KEY_SAVED = "chave_salva"
         const val PAIRED = "pareado"
+        const val ENGINE = "motor"
         val CLIENT_ID = Regex("[0-9a-zA-Z]{32}")
         val ACCOUNT = Regex("logged in as .*")
     }

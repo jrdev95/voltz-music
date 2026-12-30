@@ -22,27 +22,33 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import player.core.domain.SpotifyHome
+import player.core.domain.SpotifyFriend
 import player.designsystem.AppTheme
 import player.designsystem.BarButton
 import player.designsystem.PlayerIcons
 import player.designsystem.look
 import player.designsystem.tightScale
+import player.features.spotify.SpotifyBrowser
 
 /** Amigos e, ao lado, a foto da conta, que abre os ajustes. */
 @Composable
-internal fun HeaderActions(signedIn: Boolean, home: SpotifyHome?, navigator: Navigator) = Row(verticalAlignment = Alignment.CenterVertically) {
+internal fun HeaderActions(signedIn: Boolean, browser: SpotifyBrowser, navigator: Navigator) = Row(verticalAlignment = Alignment.CenterVertically) {
     if (signedIn) {
-        val people = home?.people.orEmpty().take(2)
+        val friends = browser.friends.orEmpty().take(2)
         val open = { navigator.open(Screen.SpotifyPeople) }
-        if (people.isEmpty()) BarButton(PlayerIcons.People, "Amigos", open)
+        if (friends.isEmpty()) BarButton(PlayerIcons.People, "Amigos", open)
         else Row(
-            Modifier.clip(CircleShape).clickable(role = Role.Button, onClick = open).semantics { contentDescription = "Amigos" }.size(if (people.size > 1) 70.dp else 48.dp, 48.dp),
+            Modifier.clip(CircleShape).clickable(role = Role.Button, onClick = open).semantics { contentDescription = "Amigos" }.size(if (friends.size > 1) 70.dp else 48.dp, 48.dp),
             Arrangement.spacedBy((-12).dp, Alignment.CenterHorizontally), Alignment.CenterVertically,
-        ) { people.forEachIndexed { i, person -> Initial(person.name, 36.dp, i) } }
+        ) { friends.forEachIndexed { i, friend -> FriendPhoto(friend, 36.dp, i) } }
     }
-    SettingsButton(home?.photoUrl, navigator)
+    SettingsButton(browser.home?.photoUrl, navigator)
 }
+
+@Composable
+internal fun FriendPhoto(friend: SpotifyFriend, size: Dp, index: Int) =
+    if (friend.photoUrl == null) Initial(friend.name, size, index)
+    else Artwork(Cover(friend.uri, friend.photoUrl), Modifier.size(size), shape = CircleShape)
 
 @Composable
 internal fun SettingsButton(photoUrl: String?, navigator: Navigator) {
@@ -58,7 +64,7 @@ internal fun SettingsButton(photoUrl: String?, navigator: Navigator) {
 internal fun ProfilePhoto(url: String, size: Dp) =
     Artwork(Cover("spotify:user:me", url), Modifier.size(size).border(1.dp, look.colors.line, CircleShape), shape = CircleShape)
 
-/** A API não entrega a foto de outras pessoas, então vai a inicial. */
+/** Para quem não tem foto. */
 @Composable
 internal fun Initial(name: String, size: Dp, index: Int) {
     val look = look

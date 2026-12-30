@@ -10,6 +10,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
@@ -42,6 +43,12 @@ class SoloistPlayerControllerTest {
         override var listener: Soloist.Listener? = null
         override val deviceName = "Teste"
         override var isRunning = false
+        /** Como o librespot, que toca sem passar pela Web API. */
+        var direct = false
+        override fun load(request: JSONObject): Boolean {
+            if (direct) sent += "load $request"
+            return direct
+        }
         val sent = mutableListOf<String>()
         override fun start() {
             isRunning = true
@@ -192,6 +199,43 @@ class SoloistPlayerControllerTest {
     }
 
     @Test
+    fun closingWhilePlayingIsNotAnError() {
+        playSecond()
+        main { player.release() }
+        await("parada") { !player.state.value.isPlaying }
+        assertNull(main { player.state.value.error })
+    }
+
+    @Test
+    fun librespotPlaysWithoutTheWebApiAndBringsTheQueue() {
+        soloist.direct = true
+        answers["/v1/me/player/queue"] = 200 to """{"queue":[{"uri":"spotify:track:3","name":"Três"},{"uri":"spotify:track:4","name":"Quatro"}]}"""
+        main { player.playCollection(playlist, second) }
+        await("pedido de tocar") { soloist.sent.any { it.startsWith("load ") } }
+        val request = JSONObject(main { soloist.sent.last { it.startsWith("load ") } }.removePrefix("load "))
+        assertEquals("spotify:playlist:p", request.getString("context_uri"))
+        assertEquals(second.uri, request.getJSONObject("offset").getString("uri"))
+        main { soloist.state("playing", "2"); repeat(3) { soloist.event("""{"type":"queue_stale"}""") } }
+        await("fila") { player.state.value.queue.entries.map { it.track.title } == listOf("Musica 2", "Três", "Quatro") }
+        assertEquals(1, requests.count { it.first == "GET /v1/me/player/queue" })
+        assertTrue(requests.none { it.first == "PUT /v1/me/player/play" })
+    }
+
+    @Test
+    fun accountRefusedByLibrespotPointsToSoloist() {
+        soloist.direct = true
+        playSecondDirectly()
+        main { soloist.event("""{"type":"playback_failed","reason":"key"}""") }
+        await("aviso") { "Soloist" in player.state.value.error.orEmpty() && !player.state.value.isPlaying }
+    }
+
+    private fun playSecondDirectly() {
+        main { player.playCollection(playlist, second) }
+        await("pedido de tocar") { soloist.sent.any { it.startsWith("load ") } }
+        main { soloist.state("buffering", "2") }
+    }
+
+    @Test
     fun anotherAppTakingTheSoundPauses() {
         playSecond()
         val manager = context.getSystemService(AudioManager::class.java)
@@ -294,5 +338,24 @@ class SoloistPlayerControllerTest {
         val stored = context.getSharedPreferences("spotify_seguro", Context.MODE_PRIVATE).all.values.joinToString()
         assertFalse("guardado" in stored)
         assertEquals("guardado", SecretStore(context)["refresh_token"])
+    }
+
+    @Test
+    fun askingForFriendsStartsTheEngineWithoutPlaying() {
+        var answer: Result<List<player.core.domain.SpotifyFriend>>? = null
+        fun ask() = main { answer = null; scope.launch { answer = runCatching { player.friends() } }; Unit }
+        ask()
+        await("pedido de amigos") { "friends" in soloist.sent }
+        main { soloist.event("""{"type":"friends","friends":[{"user":{"uri":"spotify:user:ana","name":"Ana"},"item":{"uri":"spotify:track:9"},"playing":true}]}""") }
+        await("resposta") { answer != null }
+        assertEquals("Ana", answer!!.getOrThrow().single().name)
+        assertEquals(false, main { player.state.value.isPlaying })
+
+        main { soloist.sent.clear() }
+        ask()
+        await("segundo pedido") { "friends" in soloist.sent }
+        main { soloist.event("""{"type":"friends"}""") }
+        await("falha") { answer != null }
+        assertTrue(answer!!.exceptionOrNull() is player.core.domain.SpotifyException)
     }
 }

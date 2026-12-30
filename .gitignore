@@ -12,3 +12,5 @@ referencias/
 
 # Gerado por platform/spotify-android/nativo/preparar.py
 /platform/spotify-android/gerado/
+
+/platform/spotify-android/nativo/librespot/target/

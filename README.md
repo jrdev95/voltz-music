@@ -7,10 +7,17 @@ O plano completo está em [docs/arquitetura.md](docs/arquitetura.md). Os desenho
 ## Preparar
 
 - Android Studio, com o Android SDK 37 instalado.
-- Para o Spotify tocar no app, a ponte que roda o Soloist. Precisa do Python e do NDK 28.2.13676358, e baixa bibliotecas do Debian. Sem ela o app compila, mas a área do Spotify fica indisponível:
+- Para o Spotify tocar no app, a ponte que roda o Soloist. Precisa do Python e do NDK 28.2.13676358, e baixa bibliotecas do Debian. Sem ela o app compila, mas o Soloist fica indisponível:
 
   ```powershell
   python platform/spotify-android/nativo/preparar.py "$env:LOCALAPPDATA/Android/Sdk/ndk/28.2.13676358"
+  ```
+
+- Para a segunda opção, o librespot, também o Rust. Ele imita o protocolo do Spotify sem autorização, o que contraria os termos e pode custar a conta. Contas novas costumam não tocar com ele:
+
+  ```powershell
+  rustup target add aarch64-linux-android x86_64-linux-android
+  python platform/spotify-android/nativo/compilar_librespot.py "$env:LOCALAPPDATA/Android/Sdk/ndk/28.2.13676358"
   ```
 
 - Um arquivo `local.properties` com o caminho do SDK. O Android Studio cria ao abrir o projeto.
@@ -37,7 +44,7 @@ O `dev` usa o Java que vem com o Android Studio. O APK fica em `app-android/buil
 | `core/dsp` | Processamento de áudio, sem Android |
 | `platform/audio-android` | Reprodução com Media3, em segundo plano |
 | `platform/library-android` | Leitura das músicas do aparelho |
-| `platform/spotify-android` | Login, API oficial e a ponte que roda o Soloist |
+| `platform/spotify-android` | Login, API oficial e os dois motores: Soloist e librespot |
 | `design-system` | Temas e componentes |
 | `features` | Telas |
 

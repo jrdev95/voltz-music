@@ -186,7 +186,10 @@ fun PlayerApp(
 
         if (showWelcome) {
             LookBackground(player = true)
-            WelcomeScreen(services.spotify, onWelcomeDone) { navigator.openTab(Tab.HOME) }
+            WelcomeScreen(services.spotify, onWelcomeDone) {
+                navigator.openTab(Tab.HOME)
+                if (!account.canPlay) navigator.open(Screen.SpotifySetup)
+            }
             return@PlayerTheme
         }
         // A foto e os amigos aparecem no alto de todas as abas.
@@ -216,7 +219,7 @@ fun PlayerApp(
                         LookBackground(player = false)
                         CompositionLocalProvider(
                             LocalBottomSpace provides maxOf(barsHeight, system),
-                            LocalRootActions provides { if (account.supported) HeaderActions(account.signedIn, browser.home, navigator) else SettingsButton(null, navigator) },
+                            LocalRootActions provides { if (account.supported) HeaderActions(account.signedIn, browser, navigator) else SettingsButton(null, navigator) },
                         ) {
                             Screens(Shown(navigator.tab, navigator.baseDepth, navigator.base), look.lite) { shown ->
                                 Box(Modifier.statusBarsPadding()) {

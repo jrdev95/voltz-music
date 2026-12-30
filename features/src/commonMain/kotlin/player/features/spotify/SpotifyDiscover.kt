@@ -8,9 +8,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -19,7 +21,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import player.core.domain.PlayerState
+import player.core.domain.SpotifyEngine
+import player.core.domain.SpotifyFriend
+import player.core.domain.SpotifyState
 import player.core.domain.Track
+import player.designsystem.AppTheme
 import player.designsystem.DetailSentence
 import player.designsystem.DetailText
 import player.designsystem.LookButton
@@ -27,17 +33,24 @@ import player.designsystem.Place
 import player.designsystem.PlayerIcons
 import player.designsystem.PullRefresh
 import player.designsystem.Waiting
+import player.designsystem.WithContentColor
 import player.designsystem.cardSurface
 import player.designsystem.look
+import player.designsystem.rowSurface
+import player.features.Artwork
 import player.features.Cover
 import player.features.EmptyMessage
 import player.features.Hero
 import player.features.HeroItem
-import player.features.Initial
+import player.features.FriendPhoto
+import player.features.MenuOption
+import player.features.MoreMenu
 import player.features.Navigator
 import player.features.Screen
 import player.features.SectionTitle
 import player.features.TopBar
+import player.features.TrackActions
+import player.features.cover
 import player.features.listPadding
 
 @Composable
@@ -110,42 +123,83 @@ private fun CurrentRadio(track: Track, start: () -> Unit) = Row(
     Icon(PlayerIcons.Play, null)
 }
 
-/** O que a API oficial permite saber dos amigos: as playlists deles que a pessoa salvou. */
+/** Quem a pessoa segue e a última música de cada um. */
 @Composable
-internal fun PeopleScreen(navigator: Navigator, browser: SpotifyBrowser) {
-    val openLink = rememberSpotifyLink()
-    val home = browser.home
+internal fun PeopleScreen(state: PlayerState, account: SpotifyState, actions: TrackActions, browser: SpotifyBrowser, player: Playback) {
+    val navigator = actions.navigator
+    if (account.canSeeFriends) LaunchedEffect(browser) { browser.watchFriends(actions.services.spotifyPlayer::friends) }
     TopBar("Amigos", navigator)
     LazyColumn(Modifier.fillMaxSize(), contentPadding = listPadding()) {
-        if (home == null) {
-            item(key = "carregando") { browser.homeError?.let { Failure(it, browser::loadHome) } ?: Loading() }
+        if (!account.canSeeFriends) {
+            item(key = "precisa do librespot") {
+                Notice(
+                    if (account.engine == SpotifyEngine.LIBRESPOT) "Falta autorizar o som em Conta e som para ver o que seus amigos ouvem."
+                    else "Só o librespot consegue mostrar o que seus amigos ouvem. Você pode trocar para ele em Conta e som.",
+                )
+                LookButton("Abrir Conta e som", { navigator.open(Screen.SpotifySetup) }, Modifier.padding(horizontal = look.margin), main = false)
+            }
             return@LazyColumn
         }
-        item(key = "aviso") {
-            DetailSentence(
-                "Aqui ficam as pessoas de quem você salvou playlists. O Spotify não mostra a outros apps o que seus amigos estão ouvindo.",
-                Modifier.padding(horizontal = look.margin + 2.dp).padding(bottom = 8.dp),
-            )
+        val friends = browser.friends
+        browser.friendsError?.let { item(key = "erro") { Failure(it, null) } }
+        if (friends == null) {
+            if (browser.friendsError == null) item(key = "carregando") { Loading() }
+            return@LazyColumn
         }
-        home.people.forEachIndexed { i, person ->
-            item(key = person.uri) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = look.margin).padding(top = 18.dp, bottom = 10.dp),
-                    Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
-                ) {
-                    Initial(person.name, 48.dp, i)
-                    Column(Modifier.weight(1f)) {
-                        Text(person.name, style = look.type.item, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        DetailText(if (person.playlists.size == 1) "1 playlist" else "${person.playlists.size} playlists")
-                    }
-                    LookButton("Ver perfil", { openLink(person.uri) }, main = false)
-                }
-            }
-            carouselRow("${person.uri} listas", person.playlists, navigator, CoverWidth.BIG)
+        itemsIndexed(friends, { _, friend -> friend.uri }) { i, friend ->
+            FriendRow(friend, i, Place.of(i, friends.size), friend.track.uri == state.current?.uri, player)
         }
-        if (home.people.isEmpty()) item(key = "vazio") { EmptyMessage("Salve no Spotify uma playlist de um amigo, e ele aparece aqui.") }
+        if (friends.isEmpty()) item(key = "vazio") { Notice("Nenhuma atividade agora. Aparece aqui quem você segue e que mostra no Spotify o que ouve.") }
     }
 }
+
+/** Tocar na linha toca a música do amigo aqui. */
+@Composable
+private fun FriendRow(friend: SpotifyFriend, index: Int, place: Place, active: Boolean, player: Playback) {
+    val openLink = rememberSpotifyLink()
+    val track = friend.track
+    WithContentColor(if (active && look.theme == AppTheme.MATERIAL) look.colors.onSecond else look.colors.text) {
+        val quiet = if (active) LocalContentColor.current else look.colors.muted
+        Row(
+            Modifier.fillMaxWidth().rowSurface(place, active).clickable { player.tracks(listOf(track), 0) }
+                .padding(start = if (look.theme == AppTheme.NOTHING) 0.dp else 12.dp, top = 10.dp, bottom = 10.dp),
+            Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
+        ) {
+            FriendPhoto(friend, 48.dp, index)
+            Column(Modifier.weight(1f)) {
+                Text(friend.name, style = look.type.item, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                DetailText(listOfNotNull(track.title, track.artist).joinToString(" · "), Modifier.padding(top = 2.dp), quiet)
+                friend.whenText()?.let { DetailText(it, Modifier.padding(top = 2.dp), if (friend.listeningNow) LocalContentColor.current else quiet) }
+            }
+            Artwork(track.cover(), Modifier.size(48.dp))
+            MoreMenu(
+                "Opções de ${friend.name}",
+                listOf(
+                    MenuOption("Adicionar à fila") { player.queue(track) },
+                    MenuOption("Começar uma rádio") { player.radio(track) },
+                    MenuOption("Abrir no Spotify") { openLink(track.uri) },
+                    MenuOption("Ver perfil") { openLink(friend.uri) },
+                ),
+            )
+        }
+    }
+}
+
+private fun SpotifyFriend.whenText(): String? {
+    val minutes = minutesAgo
+    return when {
+        listeningNow -> "Ouvindo agora"
+        minutes == null -> null
+        minutes < 1 -> "Agora há pouco"
+        minutes < 60 -> "Há $minutes min"
+        minutes < 24 * 60 -> "Há ${minutes / 60} h"
+        minutes < 48 * 60 -> "Há 1 dia"
+        else -> "Há ${minutes / (24 * 60)} dias"
+    }
+}
+
+@Composable
+private fun Notice(text: String) = DetailSentence(text, Modifier.padding(horizontal = look.margin + 2.dp).padding(bottom = 12.dp))
 
 @Composable
 private fun Loading() = Box(Modifier.fillMaxWidth().padding(24.dp), Alignment.Center) { Waiting() }

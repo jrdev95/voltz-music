@@ -70,4 +70,23 @@ class SoloistPlaybackTest {
     fun emptyPlaybackClearsTheTrack() {
         assertNull(playing.after("""{"type":"playback_state","status":"idle","item":null}""").track)
     }
+
+    @Test
+    fun readsFriendsFromBothLists() {
+        val now = 1_798_632_000_000L // 2026-12-30T12:00:00Z
+        val list = org.json.JSONArray(
+            """[{"user":{"uri":"spotify:user:ana","name":"Ana","image":"spotify:image:abc"},"playing":true,"at":"2026-12-30T11:50:00.5Z",
+            "item":{"uri":"spotify:track:1","decorations":{"identity":{"name":"Nuvem"}}}},
+            {"user":{"uri":"spotify:user:beto","name":null,"image":null},"playing":false,"at":${now - 7_200_000},"item":{"uri":"spotify:track:2"}},
+            {"user":{"uri":"spotify:user:sem"},"playing":false}]""",
+        )
+        val (ana, beto) = readFriends(list, now).also { assertEquals(2, it.size) }
+        assertEquals("https://i.scdn.co/image/abc", ana.photoUrl)
+        assertEquals("Nuvem", ana.track.title)
+        assertEquals(true, ana.listeningNow)
+        assertEquals(9, ana.minutesAgo)
+        assertEquals("beto", beto.name)
+        assertEquals(null, beto.photoUrl)
+        assertEquals(120, beto.minutesAgo)
+    }
 }

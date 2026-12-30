@@ -2,7 +2,7 @@ plugins {
     alias(libs.plugins.android.library)
 }
 
-// A pasta "gerado" vem de nativo/preparar.py. Sem ela o app compila, mas o Spotify aparece como indisponível.
+// A pasta "gerado" vem de nativo/preparar.py e nativo/compilar_librespot.py. Sem ela o app compila, mas o Spotify aparece como indisponível.
 android {
     namespace = "player.platform.spotify"
     compileSdk = libs.versions.compileSdk.get().toInt()
@@ -15,7 +15,10 @@ android {
         assets.srcDir("gerado/assets")
         jniLibs.srcDir("gerado/jniLibs")
     }
-    sourceSets["androidTest"].assets.srcDir("gerado/androidTest")
+    sourceSets["androidTest"].apply {
+        assets.srcDir("gerado/androidTest")
+        jniLibs.srcDir("gerado/androidTestLibs")
+    }
     packaging.jniLibs {
         useLegacyPackaging = true
         keepDebugSymbols += "**/*.so"

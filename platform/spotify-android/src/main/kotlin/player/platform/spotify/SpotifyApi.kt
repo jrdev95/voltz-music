@@ -22,7 +22,6 @@ import player.core.domain.SpotifyException
 import player.core.domain.SpotifyHome
 import player.core.domain.SpotifyNews
 import player.core.domain.SpotifyPage
-import player.core.domain.SpotifyPerson
 import player.core.domain.SpotifySearch
 import player.core.domain.Track
 import java.io.IOException
@@ -62,8 +61,6 @@ internal class SpotifyApi(private val http: OkHttpClient, private val auth: Spot
         val top = items(tracks.await())
         val (bySpotify, others) = items(playlists.await()).partition { it.optJSONObject("owner")?.text("id") == "spotify" }
         val me = profile.await()
-        // Sem saber quem é a pessoa, ela mesma apareceria entre os amigos.
-        val people = others.filter { me != null && it.optJSONObject("owner")?.text("id") != me.text("id") }.groupBy { it.optJSONObject("owner")?.text("uri") }
         SpotifyHome(
             name = me?.text("display_name"),
             photoUrl = me?.cover(),
@@ -74,10 +71,6 @@ internal class SpotifyApi(private val http: OkHttpClient, private val auth: Spot
             lovedAlbums = top.mapNotNull { it.optJSONObject("album")?.toAlbum() }.distinctBy { it.uri }.take(20),
             playlists = others.mapNotNull { it.toPlaylist() },
             albums = items(albums.await()).mapNotNull { it.optJSONObject("album")?.toAlbum() },
-            people = people.mapNotNull { (uri, lists) ->
-                val name = lists.first().optJSONObject("owner")?.text("display_name")
-                if (uri == null || name == null) null else SpotifyPerson(uri, name, lists.mapNotNull { it.toPlaylist() })
-            },
         )
     }
 
@@ -148,6 +141,9 @@ internal class SpotifyApi(private val http: OkHttpClient, private val auth: Spot
     suspend fun play(deviceId: String, request: JSONObject) {
         call("PUT", "me/player/play", listOf("device_id" to deviceId), request)
     }
+
+    /** As próximas, já com nome e capa. O Spotify repete a última quando a lista acaba. */
+    suspend fun queue(): List<Track> = get("me/player/queue").optJSONArray("queue").objects().mapNotNull { it.toTrack() }
 
     private fun paging(offset: Int) = arrayOf("limit" to "50", "offset" to "$offset")
 

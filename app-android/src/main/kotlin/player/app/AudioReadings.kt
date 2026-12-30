@@ -81,7 +81,7 @@ internal fun SoundReport.toReadings(): List<Reading> = buildList {
         add(Reading("Spotify: som recebido", listOfNotNull(format, quality?.let { "qualidade $it" }).joinToString(". ")))
         add(Reading("Spotify: tocado", String.format(BRAZIL, "%.0f s, %d falhas, ritmo %s", playedSeconds, faults, pacePercent?.let { "$it%" } ?: "medindo")))
     }
-    if (log.isNotEmpty()) add(Reading("Registro do Soloist", log.joinToString("\n")))
+    if (log.isNotEmpty()) add(Reading("Registro do Spotify", log.joinToString("\n")))
 }
 
 private fun kilohertz(hertz: Int) = String.format(BRAZIL, if (hertz % 1000 == 0) "%.0f kHz" else "%.1f kHz", hertz / 1000.0)

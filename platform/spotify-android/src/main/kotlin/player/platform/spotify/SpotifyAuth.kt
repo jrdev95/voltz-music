@@ -110,12 +110,12 @@ internal class SpotifyAuth(private val http: OkHttpClient, private val secrets: 
 
     companion object {
         const val REDIRECT_URI = "voltzmusic-login://callback"
-        private const val SCOPES = "user-read-playback-state user-modify-playback-state playlist-read-private user-library-read user-library-modify user-top-read user-read-recently-played"
-        /** Trocar o nome sempre que [SCOPES] crescer: quem já entrou é convidado a entrar de novo. */
+        private const val SCOPES = "user-read-playback-state user-read-currently-playing user-modify-playback-state playlist-read-private user-library-read user-library-modify user-top-read user-read-recently-played"
+        /** Trocar o nome quando [SCOPES] ganhar algo indispensável: quem já entrou é convidado a entrar de novo. */
         private const val FULL_ACCESS = "acesso_com_historico"
         private const val LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 
-        private fun randomText(size: Int) = SecureRandom().let { random -> String(CharArray(size) { LETTERS[random.nextInt(LETTERS.length)] }) }
+        internal fun randomText(size: Int) = SecureRandom().let { random -> String(CharArray(size) { LETTERS[random.nextInt(LETTERS.length)] }) }
 
         internal fun challenge(verifier: String): String = Base64.getUrlEncoder().withoutPadding()
             .encodeToString(MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray()))

@@ -12,12 +12,13 @@ import java.io.EOFException
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 import kotlin.math.roundToInt
 
-/** Recebe o som que a libpulse da ponte envia e o toca. O protocolo está em nativo/ponte.h. */
+/** Recebe o som que o motor do Spotify envia e o toca. O protocolo está em nativo/ponte.h. */
 internal class AudioBridge(private val log: (String) -> Unit) {
-    val socketName = "player.soloist.audio.${Process.myPid()}"
+    val socketName = "player.spotify.audio.${Process.myPid()}.${bridges.incrementAndGet()}"
 
     @Volatile
     var description: String? = null
@@ -39,12 +40,17 @@ internal class AudioBridge(private val log: (String) -> Unit) {
 
     private val server = LocalServerSocket(socketName)
 
-    fun start() = thread(name = "ponte-som", isDaemon = true) {
+    private val accepting by lazy { thread(name = "ponte-som", isDaemon = true, block = ::accept) }
+
+    /** Pode ser chamado mais de uma vez: os dois motores usam a mesma ponte. */
+    fun start() { accepting }
+
+    private fun accept() {
         while (true) {
             val socket = try { server.accept() } catch (_: IOException) { break }
             // Nomes abstratos são visíveis a outros apps: só o próprio app pode entrar.
             if (socket.peerCredentials.uid != Process.myUid()) { socket.close(); continue }
-            thread(name = "som-soloist", isDaemon = true) { play(socket) }
+            thread(name = "som-spotify", isDaemon = true) { play(socket) }
         }
     }
 
@@ -191,6 +197,7 @@ internal class AudioBridge(private val log: (String) -> Unit) {
     }
 
     private companion object {
+        val bridges = AtomicInteger()
         const val FORMAT = 1
         const val DATA = 2
         const val PAUSE = 3

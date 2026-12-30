@@ -20,6 +20,7 @@ import androidx.media3.common.util.UnstableApi
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
@@ -39,11 +40,12 @@ import player.core.domain.QueueEntry
 import player.core.domain.RepeatMode
 import player.core.domain.SpotifyCollection
 import player.core.domain.SpotifyException
+import player.core.domain.SpotifyFriend
 import player.core.domain.SpotifyPlayer
 import player.core.domain.Track
 
 /**
- * Comanda o Soloist. A Web API só escolhe o que tocar; pausar, pular e o resto vão direto pelo
+ * Comanda o motor do Spotify. No Soloist, a Web API só escolhe o que tocar; pausar, pular e o resto vão direto pelo
  * controle local, sem depender da internet. Usar só na thread principal, da qual [scope] é.
  */
 @OptIn(UnstableApi::class)
@@ -55,7 +57,8 @@ internal class SoloistPlayerController(
     /** Mantém o app vivo com a tela apagada. */
     private val keepAlive: () -> Unit,
     private val onLogin: (Boolean) -> Unit,
-    private val onExpired: () -> Unit,
+    /** Verdadeiro se parou por a versão do Soloist ter vencido. */
+    private val onStopped: (Boolean) -> Unit,
 ) : SpotifyPlayer {
     private val playback = MutableStateFlow(SoloistPlayback())
     private val mutableState = MutableStateFlow(PlayerState(source = PlaybackSource.SPOTIFY))
@@ -78,6 +81,8 @@ internal class SoloistPlayerController(
     private var starting: Job? = null
     private var idle: Job? = null
     private var unwanted: Job? = null
+    private var queue: Job? = null
+    private var asked: CompletableDeferred<List<SpotifyFriend>>? = null
 
     /** O mesmo player, na forma que a notificação e os fones entendem. */
     val sessionPlayer: Player = SessionPlayer()
@@ -103,8 +108,9 @@ internal class SoloistPlayerController(
     }
 
     override fun playCollection(collection: SpotifyCollection, first: Track?, shuffle: Boolean) = begin(first, shuffle) {
-        if (first == null) soloist.send("play", "uri" to collection.uri)
-        else playOnline(JSONObject().put("context_uri", collection.uri).put("offset", JSONObject().put("uri", first.uri)))
+        val request = JSONObject().put("context_uri", collection.uri)
+        if (first != null) playOnline(request.put("offset", JSONObject().put("uri", first.uri)))
+        else if (!soloist.load(request)) soloist.send("play", "uri" to collection.uri)
     }
 
     override fun playRadio(first: Track) = begin(first, shuffle = false) {
@@ -140,6 +146,25 @@ internal class SoloistPlayerController(
         }
     }
 
+    override suspend fun friends(): List<SpotifyFriend> {
+        // Com a tela aberta, o motor não desliga por falta de música.
+        idle?.cancel()
+        idle = null
+        try {
+            connect()
+            val answer = asked?.takeIf { it.isActive } ?: CompletableDeferred<List<SpotifyFriend>>().also {
+                asked = it
+                if (!soloist.send("friends")) it.completeExceptionally(SpotifyException(FRIENDS_FAILED))
+            }
+            return withTimeout(CONNECT_MS) { answer.await() }
+        } catch (_: TimeoutCancellationException) {
+            asked = null
+            throw SpotifyException("O Spotify não respondeu. Confira a internet.")
+        } finally {
+            publish()
+        }
+    }
+
     /** Liga o Soloist, se preciso, e espera ele entrar na conta. */
     private suspend fun connect() {
         try {
@@ -151,12 +176,13 @@ internal class SoloistPlayerController(
         } catch (_: TimeoutCancellationException) {
             throw SpotifyException(
                 if (playback.value.loggedIn == false) "Conecte este aparelho de novo na área do Spotify."
-                else "O Soloist não respondeu. Confira a internet.",
+                else "O Spotify não respondeu. Confira a internet.",
             )
         }
     }
 
     private suspend fun playOnline(request: JSONObject) {
+        if (soloist.load(request)) return
         soloist.send("activate")
         // Logo depois de ligar, o Spotify leva um instante para listar o aparelho.
         for (attempt in 1..DEVICE_ATTEMPTS) {
@@ -258,6 +284,16 @@ internal class SoloistPlayerController(
     // ---- O que chega do Soloist ----
 
     private fun received(event: JSONObject) {
+        when (event.optString("type")) {
+            "playback_failed" -> return refused(event.text("reason"))
+            "queue_stale" -> return readQueue()
+            "friends" -> {
+                val list = event.optJSONArray("friends")
+                if (list != null) asked?.complete(readFriends(list, System.currentTimeMillis()))
+                else asked?.completeExceptionally(SpotifyException(FRIENDS_FAILED))
+                return
+            }
+        }
         val before = playback.value
         val now = before.after(event)
         playback.value = now
@@ -280,6 +316,32 @@ internal class SoloistPlayerController(
         publish()
     }
 
+    /** Só o librespot avisa disto: o Soloist resolve sozinho ou para. */
+    private fun refused(reason: String?) {
+        starting?.cancel()
+        playback.value = playback.value.copy(status = "paused", speed = 0.0)
+        fail(
+            when (reason) {
+                "key" -> "O Spotify não entrega o som desta conta ao librespot, o que é comum em contas novas. Escolha o Soloist em Conta e som."
+                "login" -> "O Spotify recusou a entrada pelo librespot. Autorize o som de novo em Conta e som."
+                "premium" -> "O Spotify só deixa outros apps tocarem em contas Premium."
+                else -> "O librespot não conseguiu abrir estas músicas. Tente outra ou escolha o Soloist em Conta e som."
+            },
+        )
+    }
+
+    /** O librespot só conhece os endereços das próximas. Vários avisos seguidos viram um pedido só. */
+    private fun readQueue() {
+        queue?.cancel()
+        queue = scope.launch {
+            // O Spotify leva um instante para saber o que mudou aqui.
+            delay(QUEUE_DELAY_MS)
+            val next = try { api.queue() } catch (_: SpotifyException) { return@launch }
+            playback.value = playback.value.copy(upcoming = next.mapIndexed { i, track -> QueueEntry(stableId("$i ${track.uri}"), track, i + 1) })
+            publish()
+        }
+    }
+
     /** A música pedida chegou, mesmo que o Spotify a tenha trocado por outra versão da mesma gravação. */
     private fun arrived(track: Track?) = track != null && (track.uri == wantedTrack?.uri || track.uri != replacedUri)
 
@@ -288,10 +350,13 @@ internal class SoloistPlayerController(
         playback.value = SoloistPlayback(shuffle = playback.value.shuffle, repeat = playback.value.repeat)
         wanted = null
         wantedTrack = null
-        if (expired) onExpired()
-        if (wasPlaying) {
+        queue?.cancel()
+        asked?.completeExceptionally(SpotifyException(FRIENDS_FAILED))
+        onStopped(expired)
+        // Desligado a pedido não é falha.
+        if (wasPlaying && (expired || !released)) {
             starting?.cancel()
-            fail(if (expired) "Esta versão do Soloist venceu. Baixe a nova na área do Spotify." else "O Soloist parou. Toque de novo para religar.")
+            fail(if (expired) "Esta versão do Soloist venceu. Baixe a nova na área do Spotify." else "O Spotify parou. Toque de novo para religar.")
         } else publish()
     }
 
@@ -462,6 +527,8 @@ internal class SoloistPlayerController(
         const val CONFIRM_MS = 15_000L
         const val RESTART_AFTER_MS = 3_000L
         const val IDLE_MS = 5 * 60_000L
+        const val FRIENDS_FAILED = "O Spotify não mostrou a atividade dos amigos agora."
+        const val QUEUE_DELAY_MS = 1_500L
 
         /** Renovado a cada evento. O limite só protege a bateria se algo travar. */
         const val WAKE_LIMIT_MS = 30 * 60_000L

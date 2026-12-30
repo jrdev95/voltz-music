@@ -6,17 +6,23 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.platform.LocalUriHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import player.core.domain.SpotifyCatalog
 import player.core.domain.SpotifyCollection
 import player.core.domain.SpotifyException
+import player.core.domain.SpotifyFriend
 import player.core.domain.SpotifyHome
 import player.core.domain.SpotifyNews
 import player.core.domain.SpotifyPage
 import player.core.domain.Track
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 
 /** Listas já baixadas, para voltar a uma tela sem pedir tudo de novo ao Spotify. Só na memória. */
 internal class SpotifyBrowser(val catalog: SpotifyCatalog, private val scope: CoroutineScope) {
@@ -40,6 +46,13 @@ internal class SpotifyBrowser(val catalog: SpotifyCatalog, private val scope: Co
     var refreshingNews by mutableStateOf(false)
         private set
     private var loadingNews: Job? = null
+
+    /** O que os amigos ouvem, da última consulta. */
+    var friends by mutableStateOf<List<SpotifyFriend>?>(null)
+        private set
+    var friendsError by mutableStateOf<String?>(null)
+        private set
+    private var friendsRead: TimeMark? = null
 
     /** O artista de quem se procura a primeira música da rádio. */
     var tuning by mutableStateOf<String?>(null)
@@ -83,6 +96,23 @@ internal class SpotifyBrowser(val catalog: SpotifyCatalog, private val scope: Co
         }
     }
 
+    /** Consulta agora e a cada minuto, só enquanto a tela está aberta e visível. */
+    suspend fun watchFriends(read: suspend () -> List<SpotifyFriend>) {
+        while (true) {
+            // Quem sai e volta logo não provoca outra consulta.
+            friendsRead?.let { delay(FRIENDS_EVERY - it.elapsedNow()) }
+            // Com o app em segundo plano não há quadros, então a espera para aqui.
+            withFrameNanos { }
+            try {
+                friends = read()
+                friendsError = null
+            } catch (e: SpotifyException) {
+                friendsError = e.message
+            }
+            friendsRead = TimeSource.Monotonic.markNow()
+        }
+    }
+
     fun refreshNews() {
         refreshingNews = true
         loadNews()
@@ -111,6 +141,8 @@ internal class SpotifyBrowser(val catalog: SpotifyCatalog, private val scope: Co
         loadHome()
     }
 }
+
+private val FRIENDS_EVERY = 60.seconds
 
 internal class PagedList<T>(private val scope: CoroutineScope, private val load: suspend (Int) -> SpotifyPage<T>) {
     val items = mutableStateListOf<T>()

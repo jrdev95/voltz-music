@@ -2,27 +2,50 @@ package player.core.domain
 
 import kotlinx.coroutines.flow.StateFlow
 
+/** Quem toca o Spotify dentro do app. */
+enum class SpotifyEngine {
+    /** Programa oficial do Spotify. */
+    SOLOIST,
+
+    /** Programa livre, sem autorização do Spotify. */
+    LIBRESPOT,
+}
+
 /** O que falta para o Spotify tocar no app, na ordem em que a pessoa resolve. */
 data class SpotifyState(
     val hasClientId: Boolean = false,
     val signedIn: Boolean = false,
     /** O login é de antes de o app pedir acesso ao histórico, que a home usa. */
     val needsNewSignIn: Boolean = false,
-    /** Falso se o app foi compilado sem a ponte que roda o Soloist. */
+    val engine: SpotifyEngine = SpotifyEngine.SOLOIST,
+    /** Falso se o app foi compilado sem a parte que roda o motor escolhido. */
     val supported: Boolean = true,
     val installed: Boolean = false,
     val daysLeft: Int? = null,
     val keySaved: Boolean = false,
-    /** O Soloist guarda a conta dele à parte, depois de escolhido uma vez no app do Spotify. */
+    /**
+     * O motor escolhido pode entrar na conta. O Soloist, depois de escolhido uma vez no app do Spotify.
+     * O librespot, depois do login do som.
+     */
     val paired: Boolean = false,
     /** Esperando a pessoa escolher este aparelho no app do Spotify. */
     val pairing: Boolean = false,
+    /** Esperando a pessoa autorizar o som do librespot no navegador. */
+    val authorizing: Boolean = false,
+    /** O Spotify recusou esse login. Resta conectar pelo app do Spotify. */
+    val soundRefused: Boolean = false,
     val deviceName: String = "",
     val busy: String? = null,
     val error: String? = null,
 ) {
     val expired: Boolean get() = installed && (daysLeft ?: 1) <= 0
-    val canPlay: Boolean get() = supported && installed && !expired && keySaved && paired
+
+    /** O Soloist precisa ser baixado e ter chave. O librespot já vem no app. */
+    val engineReady: Boolean get() = supported && (engine == SpotifyEngine.LIBRESPOT || installed && !expired && keySaved)
+    val canPlay: Boolean get() = engineReady && paired
+
+    /** O Soloist e a API oficial não contam o que os amigos ouvem. */
+    val canSeeFriends: Boolean get() = canPlay && engine == SpotifyEngine.LIBRESPOT
 }
 
 /** Conta e preparo do Spotify. As chaves ficam só no aparelho. */
@@ -38,10 +61,18 @@ interface SpotifyAccount {
     fun signInUrl(): String?
     fun signOut()
 
+    /** Troca quem toca. O que estiver tocando para. */
+    fun chooseEngine(engine: SpotifyEngine)
+
     /** Baixa o Soloist direto do Spotify. */
     fun install()
     fun saveKey(key: String)
     fun startPairing()
+
+    /** Página oficial que libera o som para o librespot. Nula se não deu para começar. */
+    fun startSoundSignIn(): String?
+
+    /** Desiste de esperar, tanto o app do Spotify quanto o navegador. */
     fun stopPairing()
     fun dismissError()
 }
@@ -73,11 +104,17 @@ data class SpotifyHome(
     val lovedAlbums: List<SpotifyCollection>,
     val playlists: List<SpotifyCollection>,
     val albums: List<SpotifyCollection>,
-    val people: List<SpotifyPerson>,
 )
 
-/** Alguém de quem a pessoa salvou playlists. É o que a API oficial deixa ver dos amigos. */
-data class SpotifyPerson(val uri: String, val name: String, val playlists: List<SpotifyCollection>)
+/** O que alguém que a pessoa segue está ouvindo, ou ouviu por último. */
+data class SpotifyFriend(
+    val uri: String,
+    val name: String,
+    val photoUrl: String?,
+    val track: Track,
+    val listeningNow: Boolean,
+    val minutesAgo: Int?,
+)
 
 /** Álbuns recentes. */
 data class SpotifyNews(
@@ -118,4 +155,7 @@ interface SpotifyPlayer : PlayerController {
 
     /** Toca [first] e deixa o Spotify seguir com músicas parecidas, como ele faz quando uma lista acaba. */
     fun playRadio(first: Track)
+
+    /** Só quando [SpotifyState.canSeeFriends]. Liga o motor se preciso. Falha com [SpotifyException]. */
+    suspend fun friends(): List<SpotifyFriend>
 }

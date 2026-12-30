@@ -1,9 +1,13 @@
 package player.platform.spotify
 
+import org.json.JSONArray
 import org.json.JSONObject
 import player.core.domain.QueueEntry
 import player.core.domain.RepeatMode
+import player.core.domain.SpotifyFriend
 import player.core.domain.Track
+import java.time.OffsetDateTime
+import java.time.format.DateTimeParseException
 
 /** O que o Soloist contou até agora. Cada mensagem dele produz um retrato novo. */
 internal data class SoloistPlayback(
@@ -71,6 +75,26 @@ internal data class SoloistPlayback(
         val bits = quality.optInt("source_bit_depth")
         return if (bits > 0) "$name, $bits bits" else name
     }
+}
+
+/** As datas chegam em milissegundos ou por extenso, conforme de onde o Spotify tirou a lista. */
+internal fun readFriends(list: JSONArray, now: Long): List<SpotifyFriend> = list.objects().mapNotNull { entry ->
+    val user = entry.optJSONObject("user")
+    val uri = user?.text("uri") ?: return@mapNotNull null
+    val track = entry.optJSONObject("item")?.entity() ?: return@mapNotNull null
+    val at = when (val value = entry.opt("at")) {
+        is Number -> value.toLong()
+        is String -> try { OffsetDateTime.parse(value).toInstant().toEpochMilli() } catch (_: DateTimeParseException) { null }
+        else -> null
+    }
+    SpotifyFriend(
+        uri = uri,
+        name = user.text("name") ?: uri.substringAfterLast(':'),
+        photoUrl = user.text("image")?.replace("spotify:image:", "https://i.scdn.co/image/")?.takeIf { it.startsWith("https://") },
+        track = track,
+        listeningNow = entry.optBoolean("playing"),
+        minutesAgo = at?.let { ((now - it) / 60_000).coerceIn(0, Int.MAX_VALUE.toLong()).toInt() },
+    )
 }
 
 private fun JSONObject.entity(): Track? {

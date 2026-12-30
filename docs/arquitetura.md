@@ -46,7 +46,30 @@ O **Soloist** é um player oficial do Spotify, sem interface própria, liberado 
 
 **Antes de distribuir:** incluir o logotipo oficial na área do Spotify, os avisos de licença das bibliotecas do Debian e confirmar com o Spotify o uso do Soloist no Android.
 
-Se o Soloist deixar de funcionar no Android, o plano B é o app do Spotify tocar em segundo plano, comandado pela nossa tela. Não usaremos o librespot, que imita o protocolo sem autorização.
+**librespot, a segunda opção (30/12/2026, a pedido do usuário).** Na primeira abertura, e depois em *Conta e som*, a pessoa escolhe quem toca: Soloist, que é o padrão, ou librespot. O risco do librespot fica escrito embaixo da escolha. Isso muda a decisão anterior de não usá-lo.
+
+| | Soloist | librespot |
+|---|---|---|
+| Origem | Programa oficial do Spotify | Projeto livre (MIT), que imita o protocolo **sem autorização** |
+| Preparo | Baixar e criar uma chave | Já vem no app |
+| Validade | 90 dias por versão | Não vence, mas pode parar a qualquer mudança do Spotify |
+| Risco para a conta | Uso previsto pelo Spotify, mas não no Android | Contraria os termos. A conta pode ser limitada ou bloqueada |
+| Contas novas | Funciona | Costumam falhar: o Spotify nega a chave do som ([issue 1649](https://github.com/librespot-org/librespot/issues/1649)), sem solução conhecida |
+
+- Os dois exigem Premium. O app avisa do risco antes da troca e não tenta contornar a recusa da chave: explica e sugere o Soloist.
+- `nativo/librespot` é um programa pequeno em Rust que roda como processo do app. Ele recebe e envia as mesmas mensagens do Soloist, então o player, a notificação e as telas são os mesmos. O som usa a mesma ponte.
+- A escolha da música vai direto a ele. A Web API só fornece a lista das próximas.
+- O librespot tem um login próprio no navegador (`SoundSignIn.kt`), separado do da API. Um Client ID do painel serve para a API, mas os servidores de música o recusaram com a conta real na 0.6.1. Por isso este login usa o identificador do Spotify de computador, o mesmo do librespot. Ele só aceita voltar para `http://127.0.0.1:5588/login`, então o app escuta nessa porta, só para o próprio aparelho, enquanto um serviço em primeiro plano o mantém acordado. O token vira uma credencial própria, guardada cifrada.
+- O Spotify confere se o identificador combina com o sistema que o programa diz usar. O librespot no Android diria "android", e os pedidos seguintes ao login seriam recusados. `compilar_librespot.py` baixa o librespot na versão fixada e muda essa única linha para "linux".
+- Se o Spotify recusar esse login, resta conectar pelo app dele, em Dispositivos.
+- O que os amigos ouvem vem de um endereço interno do Spotify, `listening-activity/v1/feed`, com `presence-view/v1/buddylist` de reserva (`amigos.rs`). A tela mostra só quem a pessoa segue: o feed traz mais gente, então é cruzado com a lista de seguidos, relida a cada 10 minutos. Só funciona com o librespot. O app consulta ao abrir a tela Amigos e a cada 60 segundos enquanto ela está visível, nunca em segundo plano. Não é uma API pública e pode parar sem aviso.
+- As credenciais ficam cifradas pelo Android Keystore e passam ao programa pela entrada dele, nunca por arquivo ou registro.
+- Nada do som é gravado em disco.
+- A versão é um ponto fixo do ramo de desenvolvimento, porque a 0.8.0 só guarda credenciais em arquivo aberto.
+
+**Antes de distribuir:** incluir também os avisos de licença do librespot e das bibliotecas dele (MIT, Apache 2.0, MPL 2.0 e outras).
+
+Se os dois deixarem de funcionar, o plano C é o app do Spotify tocar em segundo plano, comandado pela nossa tela.
 
 ### Servidor próprio
 Outra fonte que combina com o projeto é tocar músicas suas guardadas em um servidor seu, como Jellyfin ou compatível com Subsonic. O áudio passa pelo nosso player, então equalizador, letras e temas funcionam. A interface `MusicProvider` já nasce preparada para isso, mas a implementação fica para a etapa 9.
@@ -290,7 +313,7 @@ Diferenças em relação aos desenhos:
 - A 0.4.1 trouxe a barra flutuante, a pedido do usuário: Início, Buscar, Celular e Ajustes, com desenho próprio em cada tema. Ela substitui a troca de área no alto e o menu da home. Conta e som do Spotify ficam em Ajustes.
 - "Celular" mostra músicas, pastas, álbuns, artistas e playlists. A busca é uma só, com escolha entre Spotify e Celular, sem misturar os resultados.
 - A 0.5.0 refez a navegação a partir de um vídeo de referência: barra com Início, Novidades, Rádio, Celular e Buscar, que encolhe ao descer a lista. Os Ajustes saíram da barra e abrem pela foto do perfil, no alto, ao lado dos Amigos. O player é uma folha que cresce do mini player acompanhando o dedo (`PlayerSheet.kt`). O carrossel de capas grandes fica em `Hero.kt`.
-- Limites da API do Spotify que moldaram a 0.5.0: a lista de lançamentos foi removida, então Novidades junta os álbuns recentes dos artistas mais ouvidos e a busca `tag:new`. Não há rádio pública: ela toca uma música e depende da reprodução automática do Spotify. Não há atividade nem lista de amigos: a tela mostra os donos das playlists salvas.
+- Limites da API do Spotify que moldaram a 0.5.0: a lista de lançamentos foi removida, então Novidades junta os álbuns recentes dos artistas mais ouvidos e a busca `tag:new`. Não há rádio pública: ela toca uma música e depende da reprodução automática do Spotify. Não há atividade nem lista de amigos: a tela Amigos depende do librespot.
 - A 0.4.1 é reduzida pelo R8: o APK caiu de 40 MB para 13 MB. As classes do projeto são mantidas inteiras em `regras-r8.pro`.
 - Com duas placas de vidro na tela, o HyperOS calcula o vidro em meia resolução e guarda a sombra pronta. No emulador, sem placa de vídeo e com música tocando, os quadros atrasados na rolagem caíram de 39% para 14% a 17%, e ao abrir e fechar o player, de 44% para 18% a 28%. Falta medir no S24 Ultra. Os visuais leves tiraram quase todo o atraso da rolagem (menos de 1%).
 - A letra da música entra na etapa 4. O player ainda não mostra o lugar dela.
@@ -320,7 +343,8 @@ A etapa 7 pode vir antes da 6, se o relógio for mais importante para você.
 | Risco | Como lidamos |
 |---|---|
 | DSP em alta resolução não funcionar como previsto | Etapa 1 antes de qualquer tela |
-| Soloist não rodar ou parar de rodar no Android | Teste na etapa 1 e plano B com o app do Spotify |
+| Soloist não rodar ou parar de rodar no Android | Teste na etapa 1, librespot como segunda opção e o app do Spotify como última |
+| Spotify bloquear a conta ou o acesso do librespot | Aviso embaixo da escolha, e o Soloist continua sendo o padrão |
 | Vidro pesado para o celular | Medir na etapa 3; visuais leves sempre disponível |
 | Três temas triplicarem o trabalho | Telas únicas e componentes por tema |
 | Fabricantes encerrarem o app em segundo plano | Serviço de mídia oficial e teste longo na Samsung |
@@ -341,6 +365,7 @@ A etapa 7 pode vir antes da 6, se o relógio for mais importante para você.
 - Vidro: [RuntimeShader](https://developer.android.com/reference/android/graphics/RuntimeShader), [Backdrop](https://github.com/Kyant0/AndroidLiquidGlass/releases)
 - Spotify: [política para desenvolvedores](https://developer.spotify.com/policy), [SDK do Android](https://developer.spotify.com/documentation/android)
 - Soloist: [visão geral](https://developer.spotify.com/personal/documentation/soloist), [downloads e regras](https://developer.spotify.com/personal/documentation/soloist/reference/downloads-and-updates), [chave](https://developer.spotify.com/personal/documentation/soloist/concepts/authentication), [termos](https://developer.spotify.com/terms), [adaptação do Square](https://github.com/Lelonio/Square/blob/master/soloist/README.md)
+- librespot: [código e avisos](https://github.com/librespot-org/librespot), [chave de som negada a contas novas](https://github.com/librespot-org/librespot/issues/1649)
 - Letras: [LRCLIB](https://lrclib.net/docs)
 - Relógio: [Data Layer](https://developer.android.com/training/wearables/data/overview), [áudio no Wear OS](https://developer.android.com/training/wearables/apps/audio)
 - Distribuição: [perguntas frequentes](https://developer.android.com/developer-verification/guides/faq), [distribuição limitada](https://developer.android.com/developer-verification/guides/limited-distribution)

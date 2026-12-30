@@ -22,7 +22,7 @@ interface SpotifyHost {
     val spotify: Spotify
 }
 
-/** Mantém o Soloist visível na rede enquanto a pessoa vai ao app do Spotify escolher este aparelho. */
+/** Mantém o aparelho visível na rede enquanto a pessoa vai ao app do Spotify escolher este aparelho, ou o app acordado enquanto ela entra pelo navegador. */
 class PairingService : Service() {
     private val scope = CoroutineScope(Job() + Dispatchers.Main.immediate)
     private var multicast: WifiManager.MulticastLock? = null
@@ -35,10 +35,11 @@ class PairingService : Service() {
         val open = packageManager.getLaunchIntentForPackage(packageName)
             ?.let { PendingIntent.getActivity(this, 0, it, PendingIntent.FLAG_IMMUTABLE) }
         val spotify = (application as SpotifyHost).spotify
+        val browser = spotify.state.value.authorizing
         val notification = Notification.Builder(this, channel.id)
             .setSmallIcon(android.R.drawable.ic_media_play)
-            .setContentTitle("Esperando o app do Spotify")
-            .setContentText("Em Dispositivos, escolha ${spotify.state.value.deviceName}")
+            .setContentTitle(if (browser) "Esperando o login do Spotify" else "Esperando o app do Spotify")
+            .setContentText(if (browser) "Termine no navegador" else "Em Dispositivos, escolha ${spotify.state.value.deviceName}")
             .setContentIntent(open)
             .setOngoing(true)
             .build()
@@ -47,7 +48,7 @@ class PairingService : Service() {
             // Sem isto o Wi-Fi descarta os pacotes com que o app do Spotify procura aparelhos.
             multicast = getSystemService(WifiManager::class.java).createMulticastLock("voltzmusic:spotify").apply { acquire() }
             scope.launch {
-                withTimeoutOrNull(LIMIT_MS) { spotify.state.first { !it.pairing } }
+                withTimeoutOrNull(LIMIT_MS) { spotify.state.first { !it.pairing && !it.authorizing } }
                 spotify.stopPairing()
                 // Encerrar de fora, antes do startForeground acima, derrubaria o app.
                 stopSelf()

@@ -37,6 +37,7 @@ import kotlinx.coroutines.delay
 import player.core.domain.PlayerState
 import player.core.domain.SpotifyCollection
 import player.core.domain.SpotifyException
+import player.core.domain.SpotifyEngine
 import player.core.domain.SpotifyPlayer
 import player.core.domain.SpotifySearch
 import player.core.domain.SpotifyState
@@ -74,7 +75,8 @@ internal fun SpotifyContent(screen: Screen, state: PlayerState, actions: TrackAc
     val player = rememberPlayback(actions, account)
     Column {
         when {
-            !account.signedIn -> {
+            // O preparo completo, aberto na primeira vez, continua na mesma tela depois do login.
+            !account.signedIn && screen != Screen.SpotifySetup -> {
                 TopBar("Entrar no Spotify", navigator)
                 SpotifySetup(actions.services.spotify, pair, signInOnly = true, Modifier.weight(1f))
             }
@@ -102,7 +104,7 @@ internal fun SpotifyContent(screen: Screen, state: PlayerState, actions: TrackAc
             }
             screen == Screen.SpotifyNews -> NewsScreen(navigator, browser)
             screen == Screen.SpotifyRadio -> RadioScreen(state, navigator, browser, player)
-            screen == Screen.SpotifyPeople -> PeopleScreen(navigator, browser)
+            screen == Screen.SpotifyPeople -> PeopleScreen(state, account, actions, browser, player)
             else -> Home(state, account, actions, browser, player)
         }
     }
@@ -139,7 +141,7 @@ private fun HomeList(state: PlayerState, account: SpotifyState, actions: TrackAc
     val links = LocalUriHandler.current
     val home = browser.home
     LazyColumn(Modifier.fillMaxSize(), contentPadding = listPadding()) {
-        val daysLeft = account.daysLeft
+        val daysLeft = account.daysLeft.takeIf { account.engine == SpotifyEngine.SOLOIST }
         when {
             !account.canPlay -> item(key = "som") { Notice("Falta preparar o som para tocar aqui.", "Preparar") { navigator.open(Screen.SpotifySetup) } }
             daysLeft != null && daysLeft <= WARN_DAYS ->

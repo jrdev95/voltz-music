@@ -14,7 +14,7 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
-/** O que o player precisa do Soloist. Os testes usam um de mentira, porque o de verdade exige conta. */
+/** O que o player precisa de quem toca: o Soloist ou o librespot. Os testes usam um de mentira, porque os de verdade exigem conta. */
 internal interface Soloist {
     interface Listener {
         fun onEvent(event: JSONObject)
@@ -29,6 +29,9 @@ internal interface Soloist {
 
     /** Falso se o controle local ainda não abriu. */
     fun send(command: String, vararg fields: Pair<String, Any>): Boolean
+
+    /** Toca um pedido no formato da Web API, sem passar por ela. Falso se este motor depende dela para isso. */
+    fun load(request: JSONObject): Boolean = false
 }
 
 /** O player oficial do Spotify para Linux, rodando sem alteração como um processo do app. Ver docs/arquitetura.md. */
