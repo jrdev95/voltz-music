@@ -107,6 +107,12 @@ internal class SoloistPlayerController(
         else playOnline(JSONObject().put("context_uri", collection.uri).put("offset", JSONObject().put("uri", first.uri)))
     }
 
+    override fun playRadio(first: Track) = begin(first, shuffle = false) {
+        // Repetindo, a primeira música nunca daria lugar às parecidas.
+        setRepeat(RepeatMode.OFF)
+        playOnline(JSONObject().put("uris", JSONArray(listOf(first.uri))))
+    }
+
     private fun begin(first: Track?, shuffle: Boolean?, action: suspend () -> Unit) {
         starting?.cancel()
         error = null

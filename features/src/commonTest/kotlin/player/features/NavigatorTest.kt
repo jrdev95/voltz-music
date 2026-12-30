@@ -21,10 +21,10 @@ class NavigatorTest {
     @Test
     fun backLeavesTheScreenThenTheTabThenTheApp() {
         val navigator = Navigator(Tab.HOME)
-        navigator.openTab(Tab.SETTINGS)
-        navigator.open(Screen.Diagnostics)
+        navigator.openTab(Tab.RADIO)
+        navigator.open(Screen.Settings)
         navigator.back()
-        assertEquals(Screen.Settings, navigator.current)
+        assertEquals(Screen.SpotifyRadio, navigator.current)
         navigator.back()
         assertEquals(Screen.SpotifyHome, navigator.current)
         assertFalse(navigator.handlesBack)
@@ -40,6 +40,23 @@ class NavigatorTest {
         assertEquals(Screen.AlbumDetail(3), navigator.current)
         navigator.openTab(Tab.HOME)
         assertEquals(Screen.SpotifyHome, navigator.current)
+    }
+
+    @Test
+    fun playerKeepsTheScreenBehindIt() {
+        val navigator = Navigator(Tab.HOME)
+        navigator.open(Screen.Settings)
+        assertEquals(null, navigator.overlay)
+        navigator.open(Screen.NowPlaying)
+        navigator.open(Screen.Queue)
+        assertEquals(Screen.Queue, navigator.overlay)
+        assertEquals(2, navigator.overlayDepth)
+        assertEquals(Screen.Settings, navigator.base)
+        assertEquals(2, navigator.baseDepth)
+        navigator.back()
+        navigator.back()
+        assertEquals(null, navigator.overlay)
+        assertEquals(Screen.Settings, navigator.current)
     }
 
     @Test

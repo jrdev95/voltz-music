@@ -27,7 +27,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.saveable.rememberSaveable
+import player.designsystem.Choices
+import player.features.Hero
+import player.features.HeroItem
 import kotlinx.coroutines.delay
 import player.core.domain.PlayerState
 import player.core.domain.SpotifyCollection
@@ -95,6 +100,9 @@ internal fun SpotifyContent(screen: Screen, state: PlayerState, actions: TrackAc
                 TopBar("Seus álbuns", navigator)
                 Collections(browser.albums, "Nenhum álbum salvo na sua conta.", navigator)
             }
+            screen == Screen.SpotifyNews -> NewsScreen(navigator, browser)
+            screen == Screen.SpotifyRadio -> RadioScreen(state, navigator, browser, player)
+            screen == Screen.SpotifyPeople -> PeopleScreen(navigator, browser)
             else -> Home(state, account, actions, browser, player)
         }
     }
@@ -105,10 +113,12 @@ private fun rememberPlayback(actions: TrackActions, account: SpotifyState) = rem
     Playback(actions.services.spotifyPlayer, account.canPlay) { actions.navigator.open(Screen.SpotifySetup) }
 }
 
-private class Playback(private val player: SpotifyPlayer, private val ready: Boolean, private val prepare: () -> Unit) {
+internal class Playback(private val player: SpotifyPlayer, private val ready: Boolean, private val prepare: () -> Unit) {
     fun tracks(tracks: List<Track>, first: Int) = if (ready) player.play(tracks, first, shuffle = false) else prepare()
     fun collection(collection: SpotifyCollection, first: Track? = null, shuffle: Boolean = false) =
         if (ready) player.playCollection(collection, first, shuffle) else prepare()
+    fun radio(track: Track) = if (ready) player.playRadio(track) else prepare()
+    fun radioOf(artist: SpotifyCollection, browser: SpotifyBrowser) = if (ready) browser.tune(artist, player::playRadio) else prepare()
     fun queue(track: Track) = if (ready) player.addToQueue(listOf(track)) else prepare()
 }
 
@@ -116,14 +126,15 @@ private class Playback(private val player: SpotifyPlayer, private val ready: Boo
 private fun Home(state: PlayerState, account: SpotifyState, actions: TrackActions, browser: SpotifyBrowser, player: Playback) {
     val navigator = actions.navigator
     val home = browser.home
-    LaunchedEffect(browser) { if (browser.home == null) browser.loadHome() }
+    var filter by rememberSaveable { mutableStateOf(HomeFilter.ALL) }
 
-    TopBar("Spotify", navigator, above = home?.name?.let { name -> { DetailText(name) } })
-    PullRefresh(browser.refreshing, browser::refresh) { HomeList(state, account, actions, browser, player) }
+    TopBar("VoltzMusic", navigator, above = { DetailText(listOfNotNull("Spotify", home?.name).joinToString(" · ")) })
+    if (home != null) Choices(HomeFilter.entries, filter, { it.label }, { filter = it }, Modifier.padding(horizontal = look.margin).padding(bottom = 6.dp), tabs = true)
+    PullRefresh(browser.refreshing, browser::refresh) { HomeList(state, account, actions, browser, player, filter) }
 }
 
 @Composable
-private fun HomeList(state: PlayerState, account: SpotifyState, actions: TrackActions, browser: SpotifyBrowser, player: Playback) {
+private fun HomeList(state: PlayerState, account: SpotifyState, actions: TrackActions, browser: SpotifyBrowser, player: Playback, filter: HomeFilter) {
     val navigator = actions.navigator
     val links = LocalUriHandler.current
     val home = browser.home
@@ -143,13 +154,22 @@ private fun HomeList(state: PlayerState, account: SpotifyState, actions: TrackAc
             if (browser.homeError == null) item(key = "carregando") { Box(Modifier.fillMaxWidth().padding(24.dp), Alignment.Center) { Waiting() } }
             return@LazyColumn
         }
-        carousel("Tocadas recentemente", home.recent, navigator)
-        carousel(home.name?.let { "Feito para $it" } ?: "Feito para você", home.madeForYou, navigator)
-        carousel("Álbuns com as músicas que você adora", home.lovedAlbums, navigator)
-        carousel("Seus artistas mais ouvidos", home.topArtists, navigator)
-        item(key = "curtidas") { SectionTitle("Músicas curtidas", "Abrir") { navigator.open(Screen.SpotifySaved) } }
-        carousel("Suas playlists", home.playlists, navigator) { navigator.open(Screen.SpotifyPlaylists) }
-        carousel("Seus álbuns", home.albums, navigator) { navigator.open(Screen.SpotifyAlbums) }
+        val all = filter == HomeFilter.ALL
+        if (all && home.recent.isNotEmpty()) item(key = "destaque") {
+            SectionTitle("Tocadas recentemente")
+            Hero(home.recent.take(10).map { album -> HeroItem(Cover(album.uri, album.coverUrl), album.title, album.detail) { navigator.open(Screen.SpotifyDetail(album)) } })
+        }
+        if (all || filter == HomeFilter.FOR_YOU) {
+            carousel(home.name?.let { "Feito para $it" } ?: "Feito para você", home.madeForYou, navigator, CoverWidth.BIG)
+            carousel("Álbuns com as músicas que você adora", home.lovedAlbums, navigator)
+        }
+        if (all || filter == HomeFilter.ARTISTS) carousel("Seus artistas mais ouvidos", home.topArtists, navigator, CoverWidth.BIG)
+        if (all || filter == HomeFilter.PLAYLISTS) {
+            item(key = "curtidas") { SectionTitle("Músicas curtidas", "Abrir") { navigator.open(Screen.SpotifySaved) } }
+            carousel("Suas playlists", home.playlists, navigator, if (all) CoverWidth.NORMAL else CoverWidth.BIG) { navigator.open(Screen.SpotifyPlaylists) }
+        }
+        if (all || filter == HomeFilter.ALBUMS) carousel("Seus álbuns", home.albums, navigator, CoverWidth.BIG) { navigator.open(Screen.SpotifyAlbums) }
+        if (!all && filter != HomeFilter.FOR_YOU) return@LazyColumn
         if (home.topTracks.isNotEmpty()) item(key = "mais ouvidas") { SectionTitle("Suas mais ouvidas no mês") }
         itemsIndexed(home.topTracks) { i, track ->
             SpotifyTrackRow(track, state, player, Place.of(i, home.topTracks.size)) { player.tracks(home.topTracks, i) }
@@ -157,13 +177,21 @@ private fun HomeList(state: PlayerState, account: SpotifyState, actions: TrackAc
     }
 }
 
-private fun LazyListScope.carousel(title: String, items: List<SpotifyCollection>, navigator: Navigator, all: (() -> Unit)? = null) {
+private enum class HomeFilter(val label: String) { ALL("Tudo"), FOR_YOU("Para você"), ARTISTS("Artistas"), PLAYLISTS("Playlists"), ALBUMS("Álbuns") }
+
+internal enum class CoverWidth(val size: Dp) { NORMAL(172.dp), BIG(224.dp) }
+
+internal fun LazyListScope.carousel(title: String, items: List<SpotifyCollection>, navigator: Navigator, width: CoverWidth = CoverWidth.NORMAL, all: (() -> Unit)? = null) {
     if (items.isEmpty()) return
-    item(key = title) {
-        SectionTitle(title, "Ver tudo".takeIf { all != null }, all ?: {})
+    item(key = title) { SectionTitle(title, "Ver tudo".takeIf { all != null }, all ?: {}) }
+    carouselRow("$title capas", items, navigator, width)
+}
+
+internal fun LazyListScope.carouselRow(key: String, items: List<SpotifyCollection>, navigator: Navigator, width: CoverWidth) {
+    item(key = key) {
         LazyRow(contentPadding = PaddingValues(horizontal = look.margin), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             items(items, key = { it.uri }) { collection ->
-                CoverCard(Cover(collection.uri, collection.coverUrl), collection.title, collection.detail?.takeIf { !collection.isArtist }, Modifier.width(152.dp)) {
+                CoverCard(Cover(collection.uri, collection.coverUrl), collection.title, collection.detail?.takeIf { !collection.isArtist }, Modifier.width(width.size)) {
                     navigator.open(Screen.SpotifyDetail(collection))
                 }
             }
@@ -288,13 +316,14 @@ private fun Tracks(
 }
 
 @Composable
-private fun SpotifyTrackRow(track: Track, state: PlayerState, player: Playback, place: Place, onClick: () -> Unit) {
+internal fun SpotifyTrackRow(track: Track, state: PlayerState, player: Playback, place: Place, onClick: () -> Unit) {
     val openLink = rememberSpotifyLink()
     TrackRow(track, track.uri == state.current?.uri, onClick, place = place) {
         MoreMenu(
             "Opções de ${track.title}",
             listOf(
                 MenuOption("Adicionar à fila") { player.queue(track) },
+                MenuOption("Começar uma rádio") { player.radio(track) },
                 MenuOption("Abrir no Spotify") { openLink(track.uri) },
             ),
         )
@@ -314,10 +343,10 @@ private fun ListStatus(list: PagedList<*>) {
 }
 
 @Composable
-private fun Failure(message: String, retry: () -> Unit) {
+internal fun Failure(message: String, retry: (() -> Unit)?) {
     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(message, color = MaterialTheme.colorScheme.error)
-        LookButton("Tentar de novo", retry, main = false)
+        if (retry != null) LookButton("Tentar de novo", retry, main = false)
     }
 }
 

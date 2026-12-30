@@ -2,27 +2,23 @@ package player.features
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -34,7 +30,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -56,6 +51,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -64,7 +64,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
@@ -92,8 +91,6 @@ import player.designsystem.BottomFade
 import player.designsystem.DetailText
 import player.designsystem.LookBackground
 import player.designsystem.MiniBlocks
-import player.designsystem.NavBar
-import player.designsystem.NavItem
 import player.designsystem.PlayerIcons
 import player.designsystem.PlayerTheme
 import player.designsystem.backdropSource
@@ -177,13 +174,14 @@ fun PlayerApp(
     val account by services.spotify.state.collectAsState()
     // Outra conta, ou mais acesso, pede dados novos.
     val browser = remember(services, scope, account.signedIn, account.needsNewSignIn) { SpotifyBrowser(services.spotifyCatalog, scope) }
+    val uiScope = rememberCoroutineScope()
     val colors = rememberCoverColors(state.current?.cover(), services.artwork)
 
     PlayerTheme(appearance.choice, isSystemInDarkTheme(), appearance.reduceMotion, colors) {
         val look = look
-        val screen = navigator.current
         val current = state.current
-        val overCover = !showWelcome && look.theme == AppTheme.HYPER && screen == Screen.NowPlaying && current != null && !current.isSpotify
+        val overlay = navigator.overlay
+        val overCover = !showWelcome && look.theme == AppTheme.HYPER && overlay == Screen.NowPlaying && current != null && !current.isSpotify
         LaunchedEffect(look.dark, overCover) { appearance.setDarkBarIcons(!look.dark && !overCover) }
 
         if (showWelcome) {
@@ -191,120 +189,111 @@ fun PlayerApp(
             WelcomeScreen(services.spotify, onWelcomeDone) { navigator.openTab(Tab.HOME) }
             return@PlayerTheme
         }
+        // A foto e os amigos aparecem no alto de todas as abas.
+        LaunchedEffect(browser, account.signedIn) { if (account.signedIn && browser.home == null) browser.loadHome() }
+
         CompositionLocalProvider(LocalArtworkLoader provides services.artwork) {
             val backdrop = rememberBackdrop()
-            // O player e a fila ocupam a tela toda; nas outras, a barra e o mini player ficam por cima.
-            val hasBars = screen != Screen.NowPlaying && screen != Screen.Queue
+            val density = LocalDensity.current
+            val fold = remember(density) { BarsFold(with(density) { 24.dp.toPx() }) }
+            val sheet = remember { PlayerSheet(uiScope, navigator.overlay != null) }
+            LaunchedEffect(overlay != null, look.lite) { sheet.settle(overlay != null, null, look.lite) }
+            val release = { open: Boolean, velocity: Float ->
+                val isOpen = navigator.overlay != null
+                if (open && !isOpen) navigator.open(Screen.NowPlaying) else if (!open && isOpen) navigator.back()
+                // Com o dedo, a folha continua na velocidade em que vinha.
+                uiScope.launch { sheet.settle(open, velocity, look.lite) }
+                Unit
+            }
             var barsHeight by remember { mutableStateOf(0.dp) }
             val system = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-            val density = LocalDensity.current
             val keyboard = WindowInsets.ime
             val typing by remember(keyboard, density) { derivedStateOf { keyboard.getBottom(density) > 0 } }
             Box(Modifier.fillMaxSize().imePadding()) {
                 // Sem este pedido, o Android pode desenhar as animações a 60 quadros em telas de 120.
-                Box(
-                    Modifier.fillMaxSize().preferredFrameRate(FrameRateCategory.High)
-                        .backdropSource(backdrop, enabled = hasBars && look.theme == AppTheme.HYPER && !look.lite),
-                ) {
-                    LookBackground(player = false)
-                    Screens(navigator, look.lite) { shown ->
-                        val full = shown == Screen.NowPlaying || shown == Screen.Queue
-                        // Cada tela guarda a própria folga, para nada pular enquanto uma sai e a outra entra.
-                        CompositionLocalProvider(LocalBottomSpace provides if (full) system else maxOf(barsHeight, system)) {
-                            if (shown == Screen.NowPlaying) LookBackground(player = true)
-                            Box(if (shown == Screen.NowPlaying) Modifier else Modifier.statusBarsPadding()) {
-                                when (shown) {
-                                    Screen.NowPlaying -> NowPlayingScreen(state, actions)
-                                    Screen.Queue -> QueueScreen(state, actions)
-                                    Screen.Settings -> SettingsScreen(appearance, account.supported, navigator)
-                                    Screen.Diagnostics -> Column {
-                                        TopBar("Equalizador e diagnóstico", navigator)
-                                        diagnostics(Modifier.weight(1f).padding(bottom = LocalBottomSpace.current))
+                Box(Modifier.fillMaxSize().hiddenBehind(sheet).preferredFrameRate(FrameRateCategory.High).nestedScroll(fold.scroll)) {
+                    Box(Modifier.fillMaxSize().backdropSource(backdrop, enabled = look.theme == AppTheme.HYPER && !look.lite)) {
+                        LookBackground(player = false)
+                        CompositionLocalProvider(
+                            LocalBottomSpace provides maxOf(barsHeight, system),
+                            LocalRootActions provides { if (account.supported) HeaderActions(account.signedIn, browser.home, navigator) else SettingsButton(null, navigator) },
+                        ) {
+                            Screens(Shown(navigator.tab, navigator.baseDepth, navigator.base), look.lite) { shown ->
+                                Box(Modifier.statusBarsPadding()) {
+                                    when (shown) {
+                                        Screen.Settings -> SettingsScreen(account, browser.home, navigator)
+                                        Screen.Appearance -> AppearanceScreen(appearance, navigator)
+                                        Screen.Diagnostics -> DiagnosticsPage(navigator, diagnostics)
+                                        Screen.Search -> SearchScreen(account.signedIn, index, access, requestAccess, state, favorites, actions, browser)
+                                        Screen.SpotifyHome, Screen.SpotifyNews, Screen.SpotifyRadio, Screen.SpotifyPeople, Screen.SpotifySaved, Screen.SpotifySetup,
+                                        Screen.SpotifyPlaylists, Screen.SpotifyAlbums, is Screen.SpotifyDetail ->
+                                            SpotifyContent(shown, state, actions, browser, pairSpotify)
+                                        else -> LibraryContent(shown, index, access, readingLibrary, requestAccess, state, favorites, actions)
                                     }
-                                    Screen.Search -> SearchScreen(account.signedIn, index, access, requestAccess, state, favorites, actions, browser)
-                                    Screen.SpotifyHome, Screen.SpotifySaved, Screen.SpotifySetup,
-                                    Screen.SpotifyPlaylists, Screen.SpotifyAlbums, is Screen.SpotifyDetail ->
-                                        SpotifyContent(shown, state, actions, browser, pairSpotify)
-                                    else -> LibraryContent(shown, index, access, readingLibrary, requestAccess, state, favorites, actions)
                                 }
                             }
                         }
                     }
-                }
-                Column(Modifier.align(Alignment.BottomCenter).preferredFrameRate(FrameRateCategory.High)) {
-                    state.error?.let { ErrorBar(it, services.player::dismissError, last = !hasBars) }
-                    AnimatedVisibility(
-                        hasBars,
-                        enter = slideInVertically(tween(420, 140, EASE_OUT)) { it } + fadeIn(tween(200, 140)),
-                        exit = slideOutVertically(tween(240, easing = EASE)) { it } + fadeOut(tween(160)),
+                    Box(
+                        Modifier.align(Alignment.BottomCenter).graphicsLayer { alpha = (1 - sheet.value * 4).coerceAtLeast(0f) }.onSizeChanged {
+                            // A folga das listas é a da barra inteira: mudar com ela encolhendo faria a lista pular.
+                            if (fold.amount.value == 0f) barsHeight = with(density) { it.height.toDp() }
+                        },
                     ) {
-                        Box(Modifier.onSizeChanged { barsHeight = with(density) { it.height.toDp() } }) {
-                            BottomFade(Modifier.matchParentSize())
-                            Bars(navigator, typing, current != null, backdrop) { MiniPlayer(state, actions, backdrop, it) }
+                        BottomFade(Modifier.matchParentSize())
+                        Bars(navigator, typing, current != null, backdrop, fold) { modifier, folded ->
+                            MiniPlayer(state, actions, backdrop, modifier.miniOf(sheet).dragsSheet(sheet, release), folded)
                         }
                     }
                 }
+                if (overlay != null || sheet.visible) PlayerSheetBox(sheet, look.lite, { LookBackground(player = true) }) {
+                    CompositionLocalProvider(LocalBottomSpace provides system, LocalSheetDrag provides Modifier.dragsSheet(sheet, release)) {
+                        // Ao fechar, o player continua desenhado até sumir.
+                        Screens(Shown(navigator.tab, navigator.overlayDepth.coerceAtLeast(1), overlay ?: Screen.NowPlaying), look.lite) { shown ->
+                            when (shown) {
+                                Screen.Queue -> Box(Modifier.statusBarsPadding()) { QueueScreen(state, actions) }
+                                Screen.Diagnostics -> Box(Modifier.statusBarsPadding()) { DiagnosticsPage(navigator, diagnostics) }
+                                else -> NowPlayingScreen(state, actions)
+                            }
+                        }
+                    }
+                }
+                state.error?.let { ErrorBar(it, services.player::dismissError, Modifier.align(Alignment.BottomCenter).padding(bottom = if (overlay != null) system + 12.dp else maxOf(barsHeight, system))) }
             }
             choosingPlaylist?.let { tracks -> AddToPlaylistDialog(tracks, actions) { choosingPlaylist = null } }
         }
     }
 }
 
-/** A barra de abas e, em cima dela, o mini player. Com a tela deitada, um ao lado do outro. */
-@Composable
-private fun Bars(navigator: Navigator, typing: Boolean, playing: Boolean, backdrop: Backdrop, mini: @Composable (Modifier) -> Unit) {
-    val side = if (look.theme == AppTheme.NOTHING) 16.dp else 14.dp
-    val nav = @Composable { modifier: Modifier ->
-        NavBar(
-            listOf(
-                NavItem("Início", PlayerIcons.Home, PlayerIcons.HomeFilled),
-                NavItem("Buscar", PlayerIcons.Search, PlayerIcons.Search),
-                NavItem("Celular", PlayerIcons.Folder, PlayerIcons.FolderFilled),
-                NavItem("Ajustes", PlayerIcons.Settings, PlayerIcons.SettingsFilled),
-            ),
-            navigator.tab.ordinal, { navigator.openTab(Tab.entries[it]) }, backdrop, modifier,
-        )
-    }
-    val window = LocalWindowInfo.current.containerSize
-    val area = Modifier.navigationBarsPadding().padding(start = side, end = side, top = 14.dp, bottom = 10.dp)
-    if (window.width > window.height) Row(area, Arrangement.spacedBy(10.dp), Alignment.Bottom) {
-        if (playing) mini(Modifier.weight(1f))
-        if (!typing) nav(Modifier.weight(1f))
-    } else Column(area) {
-        AnimatedVisibility(playing, enter = expandVertically(tween(380, easing = EASE_OUT)) + fadeIn(tween(260, 80)), exit = shrinkVertically(tween(260, easing = EASE)) + fadeOut(tween(160))) {
-            mini(Modifier.padding(bottom = if (typing) 0.dp else 8.dp))
-        }
-        // Com o teclado aberto, o espaço é dos resultados.
-        if (!typing) nav(Modifier)
-    }
-}
-
 /** Aceleração suave, para o que se move de um lugar a outro. */
-private val EASE = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+internal val EASE = CubicBezierEasing(0.2f, 0f, 0f, 1f)
 
 /** Chega rápido e pousa devagar. */
-private val EASE_OUT = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)
+internal val EASE_OUT = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)
 
-private data class Shown(val tab: Tab, val depth: Int, val screen: Screen)
+internal data class Shown(val tab: Tab, val depth: Int, val screen: Screen)
 
-/**
- * Troca de tela: o player é uma folha que sobe inteira por cima da lista; entrar e voltar andam para o lado;
- * entre abas, a antiga some antes de a nova aparecer. Guarda a rolagem de cada tela da pilha.
- */
+/** Enquanto o player cobre a tela, o que está atrás não é desenhado nem lido em voz alta, mas guarda o lugar. */
 @Composable
-private fun Screens(navigator: Navigator, simple: Boolean, content: @Composable (Screen) -> Unit) {
+private fun Modifier.hiddenBehind(sheet: PlayerSheet): Modifier =
+    drawWithContent { if (!sheet.covering) drawContent() }.then(if (sheet.covering) Modifier.clearAndSetSemantics {} else Modifier)
+
+@Composable
+private fun DiagnosticsPage(navigator: Navigator, diagnostics: @Composable (Modifier) -> Unit) = Column {
+    TopBar("Equalizador e diagnóstico", navigator)
+    diagnostics(Modifier.weight(1f).padding(bottom = LocalBottomSpace.current))
+}
+
+/** Troca de tela: entrar e voltar andam para o lado; entre abas, a antiga some antes de a nova aparecer. Guarda a rolagem de cada tela da pilha. */
+@Composable
+private fun Screens(now: Shown, simple: Boolean, content: @Composable (Screen) -> Unit) {
     val holder = rememberSaveableStateHolder()
     AnimatedContent(
-        Shown(navigator.tab, navigator.depth, navigator.current), Modifier.fillMaxSize(),
+        now, Modifier.fillMaxSize(),
         transitionSpec = {
             val deeper = targetState.depth > initialState.depth
             val change = when {
                 simple -> fadeIn(tween(200, 60)) togetherWith fadeOut(tween(90))
-                deeper && targetState.screen == Screen.NowPlaying ->
-                    slideInVertically(tween(460, easing = EASE_OUT)) { it } togetherWith
-                        (scaleOut(tween(460, easing = EASE), 0.95f) + ExitTransition.KeepUntilTransitionsFinished)
-                !deeper && initialState.screen == Screen.NowPlaying ->
-                    scaleIn(tween(360, easing = EASE), 0.95f) togetherWith slideOutVertically(tween(360, easing = EASE)) { it }
                 targetState.tab != initialState.tab -> {
                     val way = if (targetState.tab > initialState.tab) 1 else -1
                     (slideInHorizontally(tween(340, 40, EASE_OUT)) { way * it / 14 } + fadeIn(tween(220, 70))) togetherWith fadeOut(tween(90))
@@ -315,8 +304,7 @@ private fun Screens(navigator: Navigator, simple: Boolean, content: @Composable 
                         (slideOutHorizontally(tween(400, easing = EASE_OUT)) { -way * it / 10 } + fadeOut(tween(110)))
                 }
             }
-            // O player fica por cima da lista, tanto ao subir quanto ao descer.
-            change.apply { targetContentZIndex = targetState.depth.toFloat() } using null
+            change using null
         },
     ) { shown ->
         holder.SaveableStateProvider("${shown.depth} ${encode(shown.screen)}") {
@@ -349,46 +337,56 @@ private fun LibraryContent(
 }
 
 @Composable
-private fun MiniPlayer(state: PlayerState, actions: TrackActions, backdrop: Backdrop, modifier: Modifier) {
+private fun MiniPlayer(state: PlayerState, actions: TrackActions, backdrop: Backdrop, modifier: Modifier, folded: Boolean) {
     val track = state.current ?: return
     val look = look
     val open = Modifier.clickable(onClickLabel = "Abrir o player") { actions.navigator.open(Screen.NowPlaying) }
+    val soft = spring<Dp>(0.92f, 300f)
+    val height by animateDpAsState(if (folded) 56.dp else if (look.theme == AppTheme.MATERIAL) 70.dp else 66.dp, soft)
+    val cover by animateDpAsState(if (folded) 40.dp else 50.dp, soft)
+    val next = @Composable { size: Dp ->
+        AnimatedVisibility(!folded, enter = expandHorizontally(tween(260, easing = EASE)) + fadeIn(tween(180, 80)), exit = shrinkHorizontally(tween(260, easing = EASE)) + fadeOut(tween(110))) {
+            MiniButton(PlayerIcons.Next, "Próxima", size, look.colors.text, actions.player::next)
+        }
+    }
     when (look.theme) {
         AppTheme.HYPER -> Row(
-            modifier.glassShadow(35.dp, look).liquidGlass(backdrop, 35.dp).then(open).fillMaxWidth().height(66.dp).padding(start = if (track.isSpotify) 16.dp else 8.dp, end = 8.dp),
+            modifier.glassShadow(35.dp, look).liquidGlass(backdrop, 35.dp).then(open).fillMaxWidth().height(height).padding(start = if (track.isSpotify) 16.dp else 8.dp, end = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            MiniTrack(track, Modifier.weight(1f)) { Artwork(it.cover(), Modifier.size(50.dp), shape = if (it.isSpotify) coverShape(CoverSize.ROW, true) else CircleShape) }
+            MiniTrack(track, Modifier.weight(1f)) { Artwork(it.cover(), Modifier.size(cover), shape = if (it.isSpotify) coverShape(CoverSize.ROW, true) else CircleShape) }
             IconButton(actions.player::togglePlayback) { PlayPauseIcon(state, 30.dp, look.colors.text) }
-            MiniButton(PlayerIcons.Next, "Próxima", 30.dp, look.colors.text, actions.player::next)
+            next(30.dp)
         }
         AppTheme.NOTHING -> {
             val position = rememberPosition(state, actions.player)
             val shape = RoundedCornerShape(16.dp)
             Column(
                 modifier.clip(shape).background(look.colors.background).border(1.dp, look.colors.line, shape).then(open)
-                    .fillMaxWidth().padding(start = 16.dp, end = 6.dp, top = 14.dp, bottom = 8.dp),
+                    .fillMaxWidth().padding(start = 16.dp, end = 6.dp),
             ) {
-                MiniBlocks({ position.value / track.durationMs.coerceAtLeast(1).toFloat() }, track.uri.hashCode().toLong(), Modifier.fillMaxWidth().padding(end = 10.dp).height(20.dp))
-                Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                AnimatedVisibility(!folded, enter = expandVertically(tween(300, easing = EASE)) + fadeIn(tween(200, 80)), exit = shrinkVertically(tween(300, easing = EASE)) + fadeOut(tween(110))) {
+                    MiniBlocks({ position.value / track.durationMs.coerceAtLeast(1).toFloat() }, track.uri.hashCode().toLong(), Modifier.fillMaxWidth().padding(end = 10.dp, top = 14.dp).height(20.dp))
+                }
+                Row(Modifier.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     MiniTrack(track, Modifier.weight(1f), start = 0.dp)
                     IconButton(actions.player::togglePlayback) { PlayPauseIcon(state, 28.dp, look.colors.accent) }
-                    MiniButton(PlayerIcons.Next, "Próxima", 28.dp, look.colors.text, actions.player::next)
+                    next(28.dp)
                 }
             }
         }
         AppTheme.MATERIAL -> Row(
             modifier.shadow(3.dp, RoundedCornerShape(38.dp)).background(look.colors.cardHigh, RoundedCornerShape(38.dp)).clip(RoundedCornerShape(38.dp)).then(open)
-                .fillMaxWidth().height(70.dp).padding(start = if (track.isSpotify) 18.dp else 10.dp, end = 8.dp),
+                .fillMaxWidth().height(height).padding(start = if (track.isSpotify) 18.dp else 8.dp, end = if (folded) 5.dp else 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            MiniTrack(track, Modifier.weight(1f)) { Artwork(it.cover(), Modifier.size(50.dp), shape = if (it.isSpotify) coverShape(CoverSize.ROW, true) else CircleShape) }
+            MiniTrack(track, Modifier.weight(1f)) { Artwork(it.cover(), Modifier.size(cover), shape = if (it.isSpotify) coverShape(CoverSize.ROW, true) else CircleShape) }
             val corner by animateDpAsState(if (state.isPlaying) 19.dp else 27.dp, spring(0.75f, 450f))
             Box(
-                Modifier.size(68.dp, 54.dp).clip(RoundedCornerShape(corner)).background(look.colors.accent).clickable(role = Role.Button, onClick = actions.player::togglePlayback),
+                Modifier.size(if (folded) 50.dp else 68.dp, if (folded) 46.dp else 54.dp).clip(RoundedCornerShape(corner)).background(look.colors.accent).clickable(role = Role.Button, onClick = actions.player::togglePlayback),
                 contentAlignment = Alignment.Center,
             ) { PlayPauseIcon(state, 28.dp, look.colors.onAccent) }
-            MiniButton(PlayerIcons.Next, "Próxima", 28.dp, look.colors.text, actions.player::next)
+            next(28.dp)
         }
     }
 }
@@ -416,9 +414,9 @@ private fun MiniButton(icon: ImageVector, name: String, size: Dp, tint: Color, o
     IconButton(onClick = onClick) { Icon(icon, name, Modifier.size(size), tint) }
 
 @Composable
-private fun ErrorBar(message: String, dismiss: () -> Unit, last: Boolean) {
+private fun ErrorBar(message: String, dismiss: () -> Unit, modifier: Modifier) {
     Surface(
-        Modifier.padding(horizontal = 14.dp).then(if (last) Modifier.navigationBarsPadding().padding(bottom = 12.dp) else Modifier),
+        modifier.padding(horizontal = 14.dp),
         color = MaterialTheme.colorScheme.errorContainer, shape = MaterialTheme.shapes.medium,
     ) {
         Row(Modifier.fillMaxWidth().padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {

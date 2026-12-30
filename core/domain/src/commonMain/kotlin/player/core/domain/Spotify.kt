@@ -64,6 +64,7 @@ data class SpotifySearch(
 /** A página inicial. Cada parte que o Spotify não entregar vem vazia. */
 data class SpotifyHome(
     val name: String?,
+    val photoUrl: String?,
     /** Playlists do próprio Spotify que a pessoa salvou, como Descobertas da Semana. */
     val madeForYou: List<SpotifyCollection>,
     val recent: List<SpotifyCollection>,
@@ -72,12 +73,30 @@ data class SpotifyHome(
     val lovedAlbums: List<SpotifyCollection>,
     val playlists: List<SpotifyCollection>,
     val albums: List<SpotifyCollection>,
+    val people: List<SpotifyPerson>,
+)
+
+/** Alguém de quem a pessoa salvou playlists. É o que a API oficial deixa ver dos amigos. */
+data class SpotifyPerson(val uri: String, val name: String, val playlists: List<SpotifyCollection>)
+
+/** Álbuns recentes. */
+data class SpotifyNews(
+    /** Dos artistas que a pessoa mais ouve, do mais novo ao mais antigo. */
+    val forYou: List<SpotifyCollection>,
+    /** De todo o Spotify, das últimas duas semanas. */
+    val everyone: List<SpotifyCollection>,
 )
 
 /** Consultas à API oficial. Falham com [SpotifyException]. */
 interface SpotifyCatalog {
     suspend fun home(): SpotifyHome
     suspend fun search(query: String): SpotifySearch
+
+    /** [artists] são os preferidos da pessoa. */
+    suspend fun news(artists: List<SpotifyCollection>): SpotifyNews
+
+    /** A música que começa a rádio de um artista. */
+    suspend fun firstSong(artist: SpotifyCollection): Track?
     suspend fun playlists(offset: Int = 0): SpotifyPage<SpotifyCollection>
     suspend fun albums(offset: Int = 0): SpotifyPage<SpotifyCollection>
     suspend fun savedTracks(offset: Int = 0): SpotifyPage<Track>
@@ -96,4 +115,7 @@ open class SpotifyException(message: String, cause: Throwable? = null) : Excepti
 interface SpotifyPlayer : PlayerController {
     /** Toca [collection] a partir de [first], ou do começo, na ordem do Spotify. */
     fun playCollection(collection: SpotifyCollection, first: Track? = null, shuffle: Boolean = false)
+
+    /** Toca [first] e deixa o Spotify seguir com músicas parecidas, como ele faz quando uma lista acaba. */
+    fun playRadio(first: Track)
 }

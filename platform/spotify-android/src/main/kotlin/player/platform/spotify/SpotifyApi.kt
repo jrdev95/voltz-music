@@ -6,6 +6,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -18,7 +20,9 @@ import player.core.domain.SpotifyCatalog
 import player.core.domain.SpotifyCollection
 import player.core.domain.SpotifyException
 import player.core.domain.SpotifyHome
+import player.core.domain.SpotifyNews
 import player.core.domain.SpotifyPage
+import player.core.domain.SpotifyPerson
 import player.core.domain.SpotifySearch
 import player.core.domain.Track
 import java.io.IOException
@@ -57,8 +61,12 @@ internal class SpotifyApi(private val http: OkHttpClient, private val auth: Spot
         fun items(part: JSONObject?) = part?.optJSONArray("items").objects()
         val top = items(tracks.await())
         val (bySpotify, others) = items(playlists.await()).partition { it.optJSONObject("owner")?.text("id") == "spotify" }
+        val me = profile.await()
+        // Sem saber quem é a pessoa, ela mesma apareceria entre os amigos.
+        val people = others.filter { me != null && it.optJSONObject("owner")?.text("id") != me.text("id") }.groupBy { it.optJSONObject("owner")?.text("uri") }
         SpotifyHome(
-            name = profile.await()?.text("display_name"),
+            name = me?.text("display_name"),
+            photoUrl = me?.cover(),
             madeForYou = bySpotify.mapNotNull { it.toPlaylist() },
             recent = items(recent.await()).mapNotNull { it.optJSONObject("track")?.optJSONObject("album")?.toAlbum() }.distinctBy { it.uri },
             topTracks = top.mapNotNull { it.toTrack() }.take(10),
@@ -66,8 +74,45 @@ internal class SpotifyApi(private val http: OkHttpClient, private val auth: Spot
             lovedAlbums = top.mapNotNull { it.optJSONObject("album")?.toAlbum() }.distinctBy { it.uri }.take(20),
             playlists = others.mapNotNull { it.toPlaylist() },
             albums = items(albums.await()).mapNotNull { it.optJSONObject("album")?.toAlbum() },
+            people = people.mapNotNull { (uri, lists) ->
+                val name = lists.first().optJSONObject("owner")?.text("display_name")
+                if (uri == null || name == null) null else SpotifyPerson(uri, name, lists.mapNotNull { it.toPlaylist() })
+            },
         )
     }
+
+    /** O Spotify tirou da API a lista de lançamentos. Estes vêm dos artistas da pessoa e da busca por álbuns novos. */
+    override suspend fun news(artists: List<SpotifyCollection>): SpotifyNews = coroutineScope {
+        // Poucos pedidos por vez, para não passar do limite do Spotify.
+        val turns = Semaphore(4)
+        val failures = mutableListOf<SpotifyException>()
+        suspend fun albums(read: suspend () -> List<JSONObject>): List<JSONObject> = turns.withPermit {
+            try {
+                read()
+            } catch (e: SpotifyException) {
+                synchronized(failures) { failures += e }
+                emptyList()
+            }
+        }
+        // Separados, porque juntos os álbuns antigos vêm antes dos singles novos.
+        val mine = artists.take(NEWS_ARTISTS).flatMap { artist -> listOf("album", "single").map { artist to it } }.map { (artist, group) ->
+            async {
+                albums { get("artists/${artist.uri.substringAfterLast(':')}/albums", "include_groups" to group, "limit" to "3").optJSONArray("items").objects() }
+            }
+        }
+        val all = listOf(0, 10).map { offset ->
+            async { albums { get("search", "q" to "tag:new", "type" to "album", "limit" to "10", "offset" to "$offset").optJSONObject("albums")?.optJSONArray("items").objects() } }
+        }
+        fun List<JSONObject>.newest() = distinctBy { it.text("uri") }.sortedByDescending { it.text("release_date").orEmpty() }
+        val news = SpotifyNews(mine.awaitAll().flatten().newest().take(20).mapNotNull { it.toRelease() }, all.awaitAll().flatten().distinctBy { it.text("uri") }.mapNotNull { it.toRelease() })
+        if (news.forYou.isEmpty() && news.everyone.isEmpty()) failures.firstOrNull()?.let { throw it }
+        news
+    }
+
+    override suspend fun firstSong(artist: SpotifyCollection): Track? =
+        get("search", "q" to "artist:\"${artist.title.replace("\"", "")}\"", "type" to "track", "limit" to "10").optJSONObject("tracks")?.optJSONArray("items").objects()
+            .let { songs -> songs.filter { song -> song.optJSONArray("artists").objects().any { it.text("uri") == artist.uri } }.ifEmpty { songs } }
+            .randomOrNull()?.toTrack()
 
     override suspend fun artistAlbums(artist: SpotifyCollection, offset: Int) = get(
         "artists/${artist.uri.substringAfterLast(':')}/albums", "include_groups" to "album,single", "limit" to "10", "offset" to "$offset",
@@ -156,5 +201,8 @@ internal class SpotifyApi(private val http: OkHttpClient, private val auth: Spot
     /** Playlists do Spotify e as de outras pessoas podem ter o conteúdo escondido. */
     private class Hidden : SpotifyException("O Spotify não mostra o conteúdo desta playlist.")
 
-    private companion object { val JSON = "application/json".toMediaType() }
+    private companion object {
+        val JSON = "application/json".toMediaType()
+        const val NEWS_ARTISTS = 8
+    }
 }

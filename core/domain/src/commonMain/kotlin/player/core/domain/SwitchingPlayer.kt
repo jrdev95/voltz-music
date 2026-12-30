@@ -52,6 +52,8 @@ class SwitchingPlayer(
     private fun activate(source: PlaybackSource) {
         val other = otherThan(source)
         if (other.state.value.isPlaying) other.togglePlayback()
+        // O erro da outra já não importa, a pessoa foi ouvir outra coisa.
+        other.dismissError()
         mutableSource.value = source
     }
 

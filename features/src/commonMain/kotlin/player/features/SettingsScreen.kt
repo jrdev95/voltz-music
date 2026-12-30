@@ -6,6 +6,15 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.style.TextOverflow
+import player.core.domain.SpotifyHome
+import player.core.domain.SpotifyState
+import player.designsystem.DetailText
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -44,11 +53,51 @@ import player.designsystem.look
 import player.designsystem.tightScale
 
 @Composable
-internal fun SettingsScreen(host: AppearanceHost, spotify: Boolean, navigator: Navigator) {
+internal fun SettingsScreen(account: SpotifyState, home: SpotifyHome?, navigator: Navigator) {
+    val look = look
+    val links = LocalUriHandler.current
+    Column {
+        TopBar("Ajustes", navigator)
+        Column(
+            Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = LocalBottomSpace.current + 16.dp).widthIn(max = 640.dp),
+            Arrangement.spacedBy(10.dp),
+        ) {
+            if (account.supported) Row(
+                Modifier.fillMaxWidth().cardSurface().clickable { navigator.open(Screen.SpotifySetup) }.padding(16.dp),
+                Arrangement.spacedBy(14.dp), Alignment.CenterVertically,
+            ) {
+                val photo = home?.photoUrl
+                if (photo != null) ProfilePhoto(photo, 56.dp) else Icon(PlayerIcons.Person, null, Modifier.size(40.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(if (account.signedIn) home?.name ?: "Sua conta" else "Entrar no Spotify", style = look.type.item.copy(fontSize = 19.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    DetailText(if (account.signedIn) "Spotify · conta e som" else "Precisa de uma conta Premium")
+                }
+            }
+            SettingsCard(PlayerIcons.Palette, "Aparência", "Tema, modo claro ou escuro e visuais leves", Modifier.fillMaxWidth()) { navigator.open(Screen.Appearance) }
+            Row(Modifier.height(IntrinsicSize.Max), Arrangement.spacedBy(10.dp)) {
+                SettingsCard(PlayerIcons.Equalizer, "Equalizador", "Som e diagnóstico", Modifier.weight(1f).fillMaxHeight()) { navigator.open(Screen.Diagnostics) }
+                SettingsCard(PlayerIcons.OpenOutside, "Código aberto", "Projeto no GitHub", Modifier.weight(1f).fillMaxHeight()) { links.openUri("https://github.com/jrdev95/voltz-music") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsCard(icon: ImageVector, title: String, detail: String, modifier: Modifier, onClick: () -> Unit) {
+    val look = look
+    Column(modifier.cardSurface().clickable(role = Role.Button, onClick = onClick).padding(18.dp)) {
+        Icon(icon, null, Modifier.size(26.dp), tint = if (look.theme == AppTheme.NOTHING) look.colors.accent else look.colors.text)
+        Text(title, Modifier.padding(top = 22.dp), style = look.type.item)
+        DetailText(detail, Modifier.padding(top = 3.dp), maxLines = 3)
+    }
+}
+
+@Composable
+internal fun AppearanceScreen(host: AppearanceHost, navigator: Navigator) {
     val look = look
     val choice = host.choice
     Column {
-        TopBar("Ajustes", navigator)
+        TopBar("Aparência", navigator)
         Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = LocalBottomSpace.current + 16.dp).widthIn(max = 640.dp)) {
             SectionTitle("Estilo")
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).selectableGroup(), Arrangement.spacedBy(10.dp)) {
@@ -71,9 +120,6 @@ internal fun SettingsScreen(host: AppearanceHost, spotify: Boolean, navigator: N
                     choice.lite, { host.change(choice.copy(lite = it)) }, Modifier.cardSurface(Place.LAST),
                 )
             }
-            SectionTitle("Som e conta")
-            SimpleRow("Equalizador e diagnóstico", place = if (spotify) Place.FIRST else Place.ONLY) { navigator.open(Screen.Diagnostics) }
-            if (spotify) SimpleRow("Conta e som do Spotify", place = Place.LAST) { navigator.open(Screen.SpotifySetup) }
         }
     }
 }

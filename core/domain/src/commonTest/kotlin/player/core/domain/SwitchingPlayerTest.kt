@@ -62,6 +62,13 @@ class SwitchingPlayerTest {
     }
 
     @Test
+    fun startingOneSourceClearsTheErrorOfTheOther() {
+        spotify.state.value = spotify.state.value.copy(error = "falhou")
+        player.play(listOf(track(1)), 0)
+        assertEquals(null, player.state.value.error)
+    }
+
+    @Test
     fun errorOfTheIdleSourceIsShownAndDismissed() {
         player.play(listOf(track(1)), 0)
         spotify.state.value = spotify.state.value.copy(error = "falhou")

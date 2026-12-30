@@ -14,6 +14,7 @@ import player.core.domain.SpotifyCatalog
 import player.core.domain.SpotifyCollection
 import player.core.domain.SpotifyException
 import player.core.domain.SpotifyHome
+import player.core.domain.SpotifyNews
 import player.core.domain.SpotifyPage
 import player.core.domain.Track
 
@@ -31,6 +32,20 @@ internal class SpotifyBrowser(val catalog: SpotifyCatalog, private val scope: Co
     var refreshing by mutableStateOf(false)
         private set
     private var loadingHome: Job? = null
+
+    var news by mutableStateOf<SpotifyNews?>(null)
+        private set
+    var newsError by mutableStateOf<String?>(null)
+        private set
+    var refreshingNews by mutableStateOf(false)
+        private set
+    private var loadingNews: Job? = null
+
+    /** O artista de quem se procura a primeira música da rádio. */
+    var tuning by mutableStateOf<String?>(null)
+        private set
+    var radioError by mutableStateOf<String?>(null)
+        private set
     private val artists = HashMap<String, PagedList<SpotifyCollection>>()
     private val collections = HashMap<String, PagedList<Track>>()
 
@@ -50,6 +65,40 @@ internal class SpotifyBrowser(val catalog: SpotifyCatalog, private val scope: Co
                 homeError = e.message
             } finally {
                 refreshing = false
+            }
+        }
+    }
+
+    fun loadNews() {
+        if (loadingNews?.isActive == true) return
+        newsError = null
+        loadingNews = scope.launch {
+            try {
+                news = catalog.news(home?.topArtists.orEmpty())
+            } catch (e: SpotifyException) {
+                newsError = e.message
+            } finally {
+                refreshingNews = false
+            }
+        }
+    }
+
+    fun refreshNews() {
+        refreshingNews = true
+        loadNews()
+    }
+
+    fun tune(artist: SpotifyCollection, play: (Track) -> Unit) {
+        if (tuning != null) return
+        tuning = artist.uri
+        radioError = null
+        scope.launch {
+            try {
+                catalog.firstSong(artist)?.let(play) ?: run { radioError = "Nenhuma música de ${artist.title} encontrada." }
+            } catch (e: SpotifyException) {
+                radioError = e.message
+            } finally {
+                tuning = null
             }
         }
     }

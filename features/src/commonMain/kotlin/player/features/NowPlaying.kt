@@ -106,6 +106,7 @@ private class NowPlaying(
     val openSpotify: () -> Unit,
 ) {
     val player: PlayerController get() = actions.player
+    val startRadio = { actions.services.spotifyPlayer.playRadio(track) }
     val artist get() = track.artist ?: UNKNOWN_ARTIST
 }
 
@@ -133,10 +134,10 @@ internal fun NowPlayingScreen(state: PlayerState, actions: TrackActions) {
     val now = NowPlaying(track, state, actions, favorite, quality, rememberPosition(state, actions.player)) { openLink(track.uri) }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         if (maxWidth > maxHeight) Row(Modifier.fillMaxSize()) {
-            Box(Modifier.weight(1f).fillMaxHeight()) { CoverArea(now, wide = true) }
+            Box(Modifier.weight(1f).fillMaxHeight().then(LocalSheetDrag.current)) { CoverArea(now, wide = true) }
             Column(Modifier.weight(1f).fillMaxHeight().statusBarsPadding().navigationBarsPadding().verticalScroll(rememberScrollState()), Arrangement.Center) { Controls(now) }
         } else Column(Modifier.fillMaxSize()) {
-            Box(Modifier.weight(1f).fillMaxWidth()) { CoverArea(now, wide = false) }
+            Box(Modifier.weight(1f).fillMaxWidth().then(LocalSheetDrag.current)) { CoverArea(now, wide = false) }
             Column(Modifier.fillMaxWidth().navigationBarsPadding()) { Controls(now) }
         }
     }
@@ -181,7 +182,7 @@ private fun CoverArea(now: NowPlaying, wide: Boolean) {
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         Header(now, if (immersive) Color.White else look.colors.text)
         if (!immersive) Box(
-            Modifier.weight(1f).fillMaxWidth().padding(horizontal = if (look.theme == AppTheme.HYPER) 30.dp else 24.dp, vertical = if (wide) 16.dp else 4.dp),
+            Modifier.weight(1f).fillMaxWidth().padding(horizontal = if (spotify) 14.dp else if (look.theme == AppTheme.HYPER) 30.dp else 24.dp, vertical = if (wide) 16.dp else 4.dp),
             contentAlignment = Alignment.Center,
         ) {
             val cookie = look.theme == AppTheme.MATERIAL && !spotify
@@ -217,7 +218,7 @@ private fun Header(now: NowPlaying, tint: Color) {
         else IconButton(onClick = navigator::back) { Icon(PlayerIcons.Collapse, "Fechar o player", Modifier.size(30.dp), tint) }
         MoreMenu(
             "Opções de ${now.track.title}",
-            if (now.track.isSpotify) listOf(MenuOption("Abrir no Spotify", now.openSpotify))
+            if (now.track.isSpotify) listOf(MenuOption("Começar uma rádio", now.startRadio), MenuOption("Abrir no Spotify", now.openSpotify))
             else listOf(MenuOption("Adicionar à playlist") { now.actions.addToPlaylist(listOf(now.track)) }) + goTo(now.track, navigator),
             tint = tint,
             contained = material,
@@ -264,6 +265,7 @@ private fun HyperControls(now: NowPlaying) {
                 IconButton(onClick = { now.actions.navigator.open(Screen.Diagnostics) }) { Icon(PlayerIcons.Equalizer, "Equalizador", Modifier.size(25.dp)) }
                 IconButton(onClick = { now.actions.addToPlaylist(listOf(now.track)) }) { Icon(PlayerIcons.AddToPlaylist, "Adicionar à playlist", Modifier.size(25.dp)) }
             }
+            else IconButton(onClick = now.startRadio) { Icon(PlayerIcons.Radio, "Começar uma rádio", Modifier.size(25.dp)) }
             IconButton(onClick = { now.actions.navigator.open(Screen.Queue) }) { Icon(PlayerIcons.Queue, "Fila", Modifier.size(25.dp)) }
         }
     }
@@ -318,8 +320,10 @@ private fun NothingControls(now: NowPlaying) {
             RepeatButton(now)
         }
         Row(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 10.dp), Arrangement.SpaceBetween) {
-            if (now.track.isSpotify) Word("Abrir no Spotify", now.openSpotify)
-            else {
+            if (now.track.isSpotify) {
+                Word("Abrir no Spotify", now.openSpotify)
+                Word("Rádio", now.startRadio)
+            } else {
                 Word("Equalizador") { now.actions.navigator.open(Screen.Diagnostics) }
                 Word("Playlist") { now.actions.addToPlaylist(listOf(now.track)) }
             }
@@ -380,7 +384,7 @@ private fun MaterialControls(now: NowPlaying) {
             if (!now.track.isSpotify) {
                 Tool(PlayerIcons.AddToPlaylist, "Adicionar à playlist", false) { now.actions.addToPlaylist(listOf(now.track)) }
                 Tool(PlayerIcons.Equalizer, "Equalizador", false) { now.actions.navigator.open(Screen.Diagnostics) }
-            }
+            } else Tool(PlayerIcons.Radio, "Começar uma rádio", false, onClick = now.startRadio)
         }
     }
 }

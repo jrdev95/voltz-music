@@ -48,13 +48,19 @@ internal fun JSONObject.cover(width: Int = 200): String? {
 internal fun JSONObject.toAlbum(): SpotifyCollection? =
     text("uri")?.let { SpotifyCollection(it, text("name").orEmpty(), artistNames(), cover(CARD_PX)) }
 
+/** Álbum com a data no lugar em que os outros têm só o artista. */
+internal fun JSONObject.toRelease(): SpotifyCollection? = toAlbum()?.let { album ->
+    val date = text("release_date")?.split('-').orEmpty().reversed().joinToString("/")
+    album.copy(detail = listOfNotNull(album.detail, date.ifEmpty { null }).joinToString(" · "))
+}
+
 internal fun JSONObject.toPlaylist(): SpotifyCollection? =
     text("uri")?.let { SpotifyCollection(it, text("name").orEmpty(), optJSONObject("owner")?.text("display_name"), cover(CARD_PX)) }
 
 internal fun JSONObject.toArtist(): SpotifyCollection? =
     text("uri")?.let { SpotifyCollection(it, text("name").orEmpty(), "Artista", cover(CARD_PX)) }
 
-private const val CARD_PX = 400
+private const val CARD_PX = 600
 
 internal fun <T> JSONObject.toPage(convert: (JSONObject) -> T?): SpotifyPage<T> {
     val received = optJSONArray("items")

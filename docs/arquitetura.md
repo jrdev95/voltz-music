@@ -289,6 +289,8 @@ Diferenças em relação aos desenhos:
 
 - A 0.4.1 trouxe a barra flutuante, a pedido do usuário: Início, Buscar, Celular e Ajustes, com desenho próprio em cada tema. Ela substitui a troca de área no alto e o menu da home. Conta e som do Spotify ficam em Ajustes.
 - "Celular" mostra músicas, pastas, álbuns, artistas e playlists. A busca é uma só, com escolha entre Spotify e Celular, sem misturar os resultados.
+- A 0.5.0 refez a navegação a partir de um vídeo de referência: barra com Início, Novidades, Rádio, Celular e Buscar, que encolhe ao descer a lista. Os Ajustes saíram da barra e abrem pela foto do perfil, no alto, ao lado dos Amigos. O player é uma folha que cresce do mini player acompanhando o dedo (`PlayerSheet.kt`). O carrossel de capas grandes fica em `Hero.kt`.
+- Limites da API do Spotify que moldaram a 0.5.0: a lista de lançamentos foi removida, então Novidades junta os álbuns recentes dos artistas mais ouvidos e a busca `tag:new`. Não há rádio pública: ela toca uma música e depende da reprodução automática do Spotify. Não há atividade nem lista de amigos: a tela mostra os donos das playlists salvas.
 - A 0.4.1 é reduzida pelo R8: o APK caiu de 40 MB para 13 MB. As classes do projeto são mantidas inteiras em `regras-r8.pro`.
 - Com duas placas de vidro na tela, o HyperOS calcula o vidro em meia resolução e guarda a sombra pronta. No emulador, sem placa de vídeo e com música tocando, os quadros atrasados na rolagem caíram de 39% para 14% a 17%, e ao abrir e fechar o player, de 44% para 18% a 28%. Falta medir no S24 Ultra. Os visuais leves tiraram quase todo o atraso da rolagem (menos de 1%).
 - A letra da música entra na etapa 4. O player ainda não mostra o lugar dela.

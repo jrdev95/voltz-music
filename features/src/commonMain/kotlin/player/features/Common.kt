@@ -80,6 +80,9 @@ internal val LocalBottomSpace = compositionLocalOf { 0.dp }
 /** Verdadeiro nas telas que têm outra embaixo, e por isso mostram o botão de voltar. */
 internal val LocalInnerScreen = compositionLocalOf { false }
 
+/** Amigos e perfil, no alto das telas iniciais de cada aba. */
+internal val LocalRootActions = compositionLocalOf<@Composable () -> Unit> { {} }
+
 /** Folga das listas, para a última linha não ficar atrás do mini player. */
 @Composable
 internal fun listPadding(top: Dp = 4.dp) = PaddingValues(top = top, bottom = LocalBottomSpace.current + 12.dp)
@@ -107,6 +110,7 @@ internal fun TopBar(title: String, navigator: Navigator, above: (@Composable () 
             )
         }
         actions()
+        if (!inner) LocalRootActions.current()
     }
 }
 

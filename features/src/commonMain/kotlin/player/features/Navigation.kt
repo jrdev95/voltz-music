@@ -20,7 +20,11 @@ sealed interface Screen {
     data object Diagnostics : Screen
     data object Search : Screen
     data object Settings : Screen
+    data object Appearance : Screen
     data object SpotifyHome : Screen
+    data object SpotifyNews : Screen
+    data object SpotifyRadio : Screen
+    data object SpotifyPeople : Screen
     data object SpotifySaved : Screen
     data object SpotifySetup : Screen
     data object SpotifyPlaylists : Screen
@@ -30,7 +34,7 @@ sealed interface Screen {
 
 /** As abas da barra de baixo. */
 enum class Tab(val root: Screen) {
-    HOME(Screen.SpotifyHome), SEARCH(Screen.Search), DEVICE(Screen.Library), SETTINGS(Screen.Settings);
+    HOME(Screen.SpotifyHome), NEWS(Screen.SpotifyNews), RADIO(Screen.SpotifyRadio), DEVICE(Screen.Library), SEARCH(Screen.Search);
 
     companion object {
         fun of(root: Screen) = entries.first { it.root == root }
@@ -46,6 +50,16 @@ class Navigator(private val start: Tab = Tab.DEVICE, initial: List<Screen> = lis
 
     val current: Screen get() = stack.last()
     val depth: Int get() = stack.size
+
+    private val player: Int get() = stack.indexOf(Screen.NowPlaying)
+
+    /** O que o player mostra: ele mesmo, ou a fila ou o equalizador abertos a partir dele. Nulo com ele fechado. */
+    val overlay: Screen? get() = if (player > 0) stack.last() else null
+    val overlayDepth: Int get() = if (player > 0) stack.size - player else 0
+
+    /** A tela que fica atrás do player. */
+    val base: Screen get() = if (player > 0) stack[player - 1] else stack.last()
+    val baseDepth: Int get() = if (player > 0) player else stack.size
 
     /** Há uma tela embaixo desta, na mesma aba. */
     val canGoBack: Boolean get() = stack.size > 1
@@ -70,8 +84,8 @@ class Navigator(private val start: Tab = Tab.DEVICE, initial: List<Screen> = lis
 
     /** Abre um álbum ou artista do aparelho a partir do player, sem deixar o player embaixo. */
     fun replaceOverlay(screen: Screen) {
-        while (current == Screen.NowPlaying || current == Screen.Queue) back()
-        if (tab == Tab.HOME || tab == Tab.SETTINGS) openTab(Tab.DEVICE)
+        while (overlay != null) back()
+        if (tab != Tab.DEVICE && tab != Tab.SEARCH) openTab(Tab.DEVICE)
         open(screen)
     }
 
@@ -88,8 +102,8 @@ fun rememberNavigator(start: () -> Tab): Navigator = rememberSaveable(saver = Na
 
 private val SIMPLE = listOf(
     Screen.Library, Screen.Favorites, Screen.Recent, Screen.MostPlayed,
-    Screen.NowPlaying, Screen.Queue, Screen.Diagnostics, Screen.Search, Screen.Settings,
-    Screen.SpotifyHome, Screen.SpotifySaved, Screen.SpotifySetup,
+    Screen.NowPlaying, Screen.Queue, Screen.Diagnostics, Screen.Search, Screen.Settings, Screen.Appearance,
+    Screen.SpotifyHome, Screen.SpotifyNews, Screen.SpotifyRadio, Screen.SpotifyPeople, Screen.SpotifySaved, Screen.SpotifySetup,
     Screen.SpotifyPlaylists, Screen.SpotifyAlbums,
 ).associateBy { it.toString() }
 
