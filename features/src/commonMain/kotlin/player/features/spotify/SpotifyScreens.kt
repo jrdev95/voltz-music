@@ -1,23 +1,20 @@
 package player.features.spotify
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.material3.Button
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -26,126 +23,206 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import player.core.domain.PlayerState
 import player.core.domain.SpotifyCollection
 import player.core.domain.SpotifyException
+import player.core.domain.SpotifyPlayer
 import player.core.domain.SpotifySearch
+import player.core.domain.SpotifyState
 import player.core.domain.Track
-import player.designsystem.PlayerIcons
-import player.features.Artwork
+import player.designsystem.DetailText
+import player.designsystem.LookButton
+import player.designsystem.Place
+import player.designsystem.PullRefresh
+import player.designsystem.Waiting
+import player.designsystem.cardSurface
+import player.designsystem.look
 import player.features.Cover
+import player.features.CoverCard
+import player.features.CoverSize
 import player.features.EmptyMessage
+import player.features.ItemRow
+import player.features.ListHeader
 import player.features.MenuOption
 import player.features.MoreMenu
 import player.features.Navigator
 import player.features.Screen
+import player.features.SectionTitle
 import player.features.TopBar
 import player.features.TrackActions
 import player.features.TrackRow
+import player.features.coverShape
+import player.features.listPadding
 import player.features.songs
 
 @Composable
 internal fun SpotifyContent(screen: Screen, state: PlayerState, actions: TrackActions, browser: SpotifyBrowser, pair: () -> Unit) {
     val account by actions.services.spotify.state.collectAsState()
-    val player = actions.services.spotifyPlayer
+    val navigator = actions.navigator
+    // Dá para navegar antes de o som estar pronto. Ao tocar, o app leva ao que falta.
+    val player = rememberPlayback(actions, account)
     Column {
         when {
-            screen == Screen.SpotifySetup || !account.isReady -> {
-                TopBar(if (screen == Screen.SpotifySetup) "Conta do Spotify" else "Spotify", actions.navigator)
-                SpotifySetup(actions.services.spotify, pair, Modifier.weight(1f))
+            !account.signedIn -> {
+                TopBar("Entrar no Spotify", navigator)
+                SpotifySetup(actions.services.spotify, pair, signInOnly = true, Modifier.weight(1f))
             }
-            screen is Screen.SpotifyDetail -> {
-                val openLink = rememberSpotifyLink()
-                TopBar(screen.collection.title, actions.navigator) {
-                    MoreMenu("Opções da lista", listOf(MenuOption("Abrir no Spotify") { openLink(screen.collection.uri) }))
-                }
-                val list = browser.tracks(screen.collection)
-                Tracks(
-                    list, state, actions,
-                    cover = Cover(screen.collection.uri, screen.collection.coverUrl),
-                    detail = screen.collection.detail,
-                    playAll = { shuffle -> player.playCollection(screen.collection, shuffle = shuffle) },
-                    playFrom = { player.playCollection(screen.collection, list.items[it]) },
-                )
+            screen == Screen.SpotifySetup -> {
+                TopBar("Conta e som do Spotify", navigator)
+                SpotifySetup(actions.services.spotify, pair, signInOnly = false, Modifier.weight(1f))
             }
+            screen is Screen.SpotifyDetail -> Detail(screen.collection, state, actions, browser, player)
             screen == Screen.SpotifySaved -> {
-                TopBar("Músicas curtidas", actions.navigator)
+                TopBar("Músicas curtidas", navigator)
                 // O Spotify não aceita "curtidas" como lista: vão as já carregadas, a partir da escolhida.
                 Tracks(
-                    browser.saved, state, actions, cover = null, detail = null,
-                    playAll = { shuffle ->
-                        if (shuffle) player.play(browser.saved.items.shuffled(), 0, shuffle = false)
-                        else player.play(browser.saved.items.toList(), 0, shuffle = false)
-                    },
-                    playFrom = { player.play(browser.saved.items.toList(), it, shuffle = false) },
+                    browser.saved, state, actions, player,
+                    playAll = { shuffle -> player.tracks(if (shuffle) browser.saved.items.shuffled() else browser.saved.items.toList(), 0) },
+                    playFrom = { player.tracks(browser.saved.items.toList(), it) },
                 )
             }
-            else -> Home(state, account.daysLeft, actions, browser)
+            screen == Screen.SpotifyPlaylists -> {
+                TopBar("Suas playlists", navigator)
+                Collections(browser.playlists, "Nenhuma playlist na sua conta.", navigator)
+            }
+            screen == Screen.SpotifyAlbums -> {
+                TopBar("Seus álbuns", navigator)
+                Collections(browser.albums, "Nenhum álbum salvo na sua conta.", navigator)
+            }
+            else -> Home(state, account, actions, browser, player)
         }
     }
 }
 
 @Composable
-private fun Home(state: PlayerState, daysLeft: Int?, actions: TrackActions, browser: SpotifyBrowser) {
+private fun rememberPlayback(actions: TrackActions, account: SpotifyState) = remember(actions, account.canPlay) {
+    Playback(actions.services.spotifyPlayer, account.canPlay) { actions.navigator.open(Screen.SpotifySetup) }
+}
+
+private class Playback(private val player: SpotifyPlayer, private val ready: Boolean, private val prepare: () -> Unit) {
+    fun tracks(tracks: List<Track>, first: Int) = if (ready) player.play(tracks, first, shuffle = false) else prepare()
+    fun collection(collection: SpotifyCollection, first: Track? = null, shuffle: Boolean = false) =
+        if (ready) player.playCollection(collection, first, shuffle) else prepare()
+    fun queue(track: Track) = if (ready) player.addToQueue(listOf(track)) else prepare()
+}
+
+@Composable
+private fun Home(state: PlayerState, account: SpotifyState, actions: TrackActions, browser: SpotifyBrowser, player: Playback) {
     val navigator = actions.navigator
-    var query by rememberSaveable { mutableStateOf("") }
-    TopBar("Spotify", navigator) {
-        MoreMenu(
-            "Opções do Spotify",
-            listOf(
-                MenuOption("Atualizar") { browser.refresh() },
-                MenuOption("Conta e conexão") { navigator.open(Screen.SpotifySetup) },
-            ),
-        )
-    }
-    if (daysLeft != null && daysLeft <= WARN_DAYS) {
-        TextButton(onClick = { navigator.open(Screen.SpotifySetup) }) { Text("O Soloist vence em $daysLeft dias. Baixar a versão nova") }
-    }
-    OutlinedTextField(
-        value = query,
-        onValueChange = { query = it },
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-        placeholder = { Text("Buscar no Spotify") },
-        singleLine = true,
-        trailingIcon = {
-            if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(PlayerIcons.Close, "Limpar a busca") }
-        },
-    )
-    if (query.isNotBlank()) SearchResults(query, state, actions, browser)
-    else LazyColumn(Modifier.fillMaxSize()) {
-        item {
-            Text(
-                "Músicas curtidas",
-                Modifier.fillMaxWidth().clickable { navigator.open(Screen.SpotifySaved) }.padding(16.dp),
-            )
+    val home = browser.home
+    LaunchedEffect(browser) { if (browser.home == null) browser.loadHome() }
+
+    TopBar("Spotify", navigator, above = home?.name?.let { name -> { DetailText(name) } })
+    PullRefresh(browser.refreshing, browser::refresh) { HomeList(state, account, actions, browser, player) }
+}
+
+@Composable
+private fun HomeList(state: PlayerState, account: SpotifyState, actions: TrackActions, browser: SpotifyBrowser, player: Playback) {
+    val navigator = actions.navigator
+    val links = LocalUriHandler.current
+    val home = browser.home
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = listPadding()) {
+        val daysLeft = account.daysLeft
+        when {
+            !account.canPlay -> item(key = "som") { Notice("Falta preparar o som para tocar aqui.", "Preparar") { navigator.open(Screen.SpotifySetup) } }
+            daysLeft != null && daysLeft <= WARN_DAYS ->
+                item(key = "som") { Notice("O Soloist vence em $daysLeft dias.", "Atualizar") { navigator.open(Screen.SpotifySetup) } }
         }
-        section("Suas playlists", browser.playlists, "Nenhuma playlist na sua conta.", navigator)
-        section("Seus álbuns", browser.albums, "Nenhum álbum salvo na sua conta.", navigator)
+        if (account.needsNewSignIn) item(key = "acesso") {
+            Notice("Entre de novo para ver o que você tocou e mais ouve.", "Entrar") { actions.services.spotify.signInUrl()?.let(links::openUri) }
+        }
+        account.error?.let { message -> item(key = "erro da conta") { Notice(message, "Fechar", actions.services.spotify::dismissError) } }
+        browser.homeError?.let { message -> item(key = "erro") { Failure(message, browser::loadHome) } }
+        if (home == null) {
+            if (browser.homeError == null) item(key = "carregando") { Box(Modifier.fillMaxWidth().padding(24.dp), Alignment.Center) { Waiting() } }
+            return@LazyColumn
+        }
+        carousel("Tocadas recentemente", home.recent, navigator)
+        carousel(home.name?.let { "Feito para $it" } ?: "Feito para você", home.madeForYou, navigator)
+        carousel("Álbuns com as músicas que você adora", home.lovedAlbums, navigator)
+        carousel("Seus artistas mais ouvidos", home.topArtists, navigator)
+        item(key = "curtidas") { SectionTitle("Músicas curtidas", "Abrir") { navigator.open(Screen.SpotifySaved) } }
+        carousel("Suas playlists", home.playlists, navigator) { navigator.open(Screen.SpotifyPlaylists) }
+        carousel("Seus álbuns", home.albums, navigator) { navigator.open(Screen.SpotifyAlbums) }
+        if (home.topTracks.isNotEmpty()) item(key = "mais ouvidas") { SectionTitle("Suas mais ouvidas no mês") }
+        itemsIndexed(home.topTracks) { i, track ->
+            SpotifyTrackRow(track, state, player, Place.of(i, home.topTracks.size)) { player.tracks(home.topTracks, i) }
+        }
     }
 }
 
-private fun LazyListScope.section(title: String, list: PagedList<SpotifyCollection>, empty: String, navigator: Navigator) {
-    item(key = title) { SectionTitle(title) }
-    itemsIndexed(list.items) { _, collection -> CollectionRow(collection, navigator) }
-    item(key = "$title fim") {
-        LaunchedEffect(list) { if (list.total == null) list.more() }
-        when {
-            list.error != null || list.loading -> ListStatus(list)
-            list.complete && list.items.isEmpty() -> Text(empty, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-            !list.complete -> TextButton(onClick = list::more, Modifier.padding(horizontal = 8.dp)) { Text("Mostrar mais") }
+private fun LazyListScope.carousel(title: String, items: List<SpotifyCollection>, navigator: Navigator, all: (() -> Unit)? = null) {
+    if (items.isEmpty()) return
+    item(key = title) {
+        SectionTitle(title, "Ver tudo".takeIf { all != null }, all ?: {})
+        LazyRow(contentPadding = PaddingValues(horizontal = look.margin), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            items(items, key = { it.uri }) { collection ->
+                CoverCard(Cover(collection.uri, collection.coverUrl), collection.title, collection.detail?.takeIf { !collection.isArtist }, Modifier.width(152.dp)) {
+                    navigator.open(Screen.SpotifyDetail(collection))
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun SearchResults(query: String, state: PlayerState, actions: TrackActions, browser: SpotifyBrowser) {
+private fun Detail(collection: SpotifyCollection, state: PlayerState, actions: TrackActions, browser: SpotifyBrowser, player: Playback) {
+    val openLink = rememberSpotifyLink()
+    TopBar(collection.title, actions.navigator) {
+        MoreMenu("Opções da lista", listOf(MenuOption("Abrir no Spotify") { openLink(collection.uri) }))
+    }
+    if (collection.isArtist) return Collections(browser.albumsOf(collection), "Nenhum álbum encontrado.", actions.navigator) {
+        Header(collection, collection.detail) { player.collection(collection, shuffle = it) }
+    }
+    val list = browser.tracks(collection)
+    Tracks(
+        list, state, actions, player, collection,
+        playAll = { player.collection(collection, shuffle = it) },
+        playFrom = { player.collection(collection, list.items[it]) },
+    )
+}
+
+@Composable
+private fun Header(collection: SpotifyCollection?, detail: String?, play: ((shuffle: Boolean) -> Unit)?) = ListHeader(
+    collection?.coverUrl?.let { Cover(collection.uri, it) }, listOfNotNull(detail, "Spotify").distinct().joinToString(" · "), play,
+)
+
+@Composable
+private fun Collections(list: PagedList<SpotifyCollection>, empty: String, navigator: Navigator, header: @Composable () -> Unit = {}) {
+    LaunchedEffect(list) { if (list.total == null) list.more() }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = listPadding()) {
+        item(key = "topo") { header() }
+        itemsIndexed(list.items) { i, collection ->
+            if (i == list.items.lastIndex) LaunchedEffect(list.items.size) { list.more() }
+            CollectionRow(collection, navigator, Place.of(i, list.items.size))
+        }
+        item(key = "fim") {
+            ListStatus(list)
+            if (list.complete && list.items.isEmpty()) EmptyMessage(empty)
+        }
+    }
+}
+
+@Composable
+private fun Notice(message: String, action: String, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = look.margin, vertical = 4.dp).cardSurface().padding(start = 18.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(message, Modifier.weight(1f).padding(vertical = 12.dp))
+        TextButton(onClick = onClick) { Text(action) }
+    }
+}
+
+/** A busca no Spotify. */
+@Composable
+internal fun SpotifyResults(query: String, state: PlayerState, actions: TrackActions, browser: SpotifyBrowser) {
+    if (query.isBlank()) return EmptyMessage("Busque qualquer música do Spotify.")
+    val account by actions.services.spotify.state.collectAsState()
+    val player = rememberPlayback(actions, account)
     var found by remember { mutableStateOf<SpotifySearch?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var attempt by remember { mutableStateOf(0) }
@@ -162,17 +239,19 @@ private fun SearchResults(query: String, state: PlayerState, actions: TrackActio
     val result = found
     when {
         error != null -> Failure(error.orEmpty()) { attempt++ }
-        result == null -> LinearProgressIndicator(Modifier.fillMaxWidth().padding(16.dp))
-        result.tracks.isEmpty() && result.albums.isEmpty() && result.playlists.isEmpty() -> EmptyMessage("Nada encontrado para \"${query.trim()}\".")
-        else -> LazyColumn(Modifier.fillMaxSize()) {
+        result == null -> Box(Modifier.fillMaxWidth().padding(24.dp), Alignment.Center) { Waiting() }
+        result == SpotifySearch() -> EmptyMessage("Nada encontrado para \"${query.trim()}\".")
+        else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = listPadding()) {
             if (result.tracks.isNotEmpty()) item { SectionTitle("Músicas") }
             itemsIndexed(result.tracks) { i, track ->
-                SpotifyTrackRow(track, state, actions) { actions.services.spotifyPlayer.play(result.tracks, i, shuffle = false) }
+                SpotifyTrackRow(track, state, player, Place.of(i, result.tracks.size)) { player.tracks(result.tracks, i) }
             }
+            if (result.artists.isNotEmpty()) item { SectionTitle("Artistas") }
+            itemsIndexed(result.artists) { i, artist -> CollectionRow(artist, actions.navigator, Place.of(i, result.artists.size)) }
             if (result.albums.isNotEmpty()) item { SectionTitle("Álbuns") }
-            itemsIndexed(result.albums) { _, album -> CollectionRow(album, actions.navigator) }
+            itemsIndexed(result.albums) { i, album -> CollectionRow(album, actions.navigator, Place.of(i, result.albums.size)) }
             if (result.playlists.isNotEmpty()) item { SectionTitle("Playlists") }
-            itemsIndexed(result.playlists) { _, playlist -> CollectionRow(playlist, actions.navigator) }
+            itemsIndexed(result.playlists) { i, playlist -> CollectionRow(playlist, actions.navigator, Place.of(i, result.playlists.size)) }
         }
     }
 }
@@ -182,45 +261,40 @@ private fun Tracks(
     list: PagedList<Track>,
     state: PlayerState,
     actions: TrackActions,
-    cover: Cover?,
-    detail: String?,
+    player: Playback,
+    collection: SpotifyCollection? = null,
     playAll: (shuffle: Boolean) -> Unit,
     playFrom: (Int) -> Unit,
 ) {
     LaunchedEffect(list) { if (list.total == null) list.more() }
-    if (list.complete && list.items.isEmpty()) return EmptyMessage("Nenhuma música aqui.")
-    LazyColumn(Modifier.fillMaxSize()) {
+    val nothing = list.complete && list.items.isEmpty()
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = listPadding()) {
         item(key = "topo") {
-            Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (cover?.url != null) Artwork(cover, Modifier.size(112.dp), 4.dp)
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        listOfNotNull(detail, list.total?.let(::songs), "Spotify").joinToString(" · "),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    if (list.items.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { playAll(false) }) { Text("Tocar") }
-                        OutlinedButton(onClick = { playAll(true) }) { Text("Aleatório") }
-                    }
-                }
-            }
+            val total = list.total?.takeIf { it > 0 }?.let(::songs)
+            Header(collection, listOfNotNull(collection?.detail, total).joinToString(" · ").ifEmpty { null }, playAll.takeIf { collection != null || list.items.isNotEmpty() })
         }
         itemsIndexed(list.items) { i, track ->
             if (i == list.items.lastIndex - 10 || i == list.items.lastIndex) LaunchedEffect(list.items.size) { list.more() }
-            SpotifyTrackRow(track, state, actions) { playFrom(i) }
+            SpotifyTrackRow(track, state, player, Place.of(i, list.items.size)) { playFrom(i) }
         }
-        item(key = "fim") { ListStatus(list) }
+        item(key = "fim") {
+            ListStatus(list)
+            if (nothing) EmptyMessage(
+                if (collection == null) "Nenhuma música curtida ainda."
+                else "O Spotify não mostra as músicas desta lista a outros apps. Toque em Tocar para ouvi-la.",
+            )
+        }
     }
 }
 
 @Composable
-private fun SpotifyTrackRow(track: Track, state: PlayerState, actions: TrackActions, onClick: () -> Unit) {
+private fun SpotifyTrackRow(track: Track, state: PlayerState, player: Playback, place: Place, onClick: () -> Unit) {
     val openLink = rememberSpotifyLink()
-    TrackRow(track, track.uri == state.current?.uri, onClick) {
+    TrackRow(track, track.uri == state.current?.uri, onClick, place = place) {
         MoreMenu(
             "Opções de ${track.title}",
             listOf(
-                MenuOption("Adicionar à fila") { actions.services.spotifyPlayer.addToQueue(listOf(track)) },
+                MenuOption("Adicionar à fila") { player.queue(track) },
                 MenuOption("Abrir no Spotify") { openLink(track.uri) },
             ),
         )
@@ -228,35 +302,22 @@ private fun SpotifyTrackRow(track: Track, state: PlayerState, actions: TrackActi
 }
 
 @Composable
-private fun CollectionRow(collection: SpotifyCollection, navigator: Navigator) {
-    Row(
-        Modifier.fillMaxWidth().clickable { navigator.open(Screen.SpotifyDetail(collection)) }.padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Artwork(Cover(collection.uri, collection.coverUrl), Modifier.size(56.dp), 4.dp)
-        Column(Modifier.padding(start = 12.dp)) {
-            Text(collection.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            collection.detail?.let {
-                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
-    }
-}
-
-@Composable
-private fun SectionTitle(text: String) = Text(text, Modifier.padding(16.dp), style = MaterialTheme.typography.titleMedium)
+private fun CollectionRow(collection: SpotifyCollection, navigator: Navigator, place: Place) = ItemRow(
+    Cover(collection.uri, collection.coverUrl), coverShape(CoverSize.ROW, spotify = true), collection.title, collection.detail,
+    place = place, onClick = { navigator.open(Screen.SpotifyDetail(collection)) },
+)
 
 @Composable
 private fun ListStatus(list: PagedList<*>) {
     list.error?.let { Failure(it, list::more) }
-    if (list.loading) LinearProgressIndicator(Modifier.fillMaxWidth().padding(16.dp))
+    if (list.loading) Box(Modifier.fillMaxWidth().padding(24.dp), Alignment.Center) { Waiting() }
 }
 
 @Composable
 private fun Failure(message: String, retry: () -> Unit) {
     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(message, color = MaterialTheme.colorScheme.error)
-        OutlinedButton(onClick = retry) { Text("Tentar de novo") }
+        LookButton("Tentar de novo", retry, main = false)
     }
 }
 

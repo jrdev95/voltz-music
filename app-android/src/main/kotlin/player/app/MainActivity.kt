@@ -21,15 +21,18 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Modifier
+import androidx.core.view.WindowCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.koin.android.ext.android.inject
 import player.core.domain.LibraryRepository
-import player.designsystem.PlayerTheme
+import player.designsystem.Appearance
+import player.features.AppearanceHost
 import player.features.LibraryAccess
 import player.features.PlayerApp
 import player.features.PlayerServices
+import player.features.Tab
 import player.features.diagnostics.DiagnosticsScreen
 import player.features.rememberNavigator
 import player.platform.audio.AudioEngine
@@ -53,41 +56,55 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) finishSpotifySignIn(intent)
         setContent {
-            val navigator = rememberNavigator()
-            BackHandler(enabled = navigator.canGoBack, onBack = navigator::back)
+            val navigator = rememberNavigator { if (spotify.state.value.signedIn) Tab.HOME else Tab.DEVICE }
+            BackHandler(enabled = navigator.handlesBack, onBack = navigator::back)
             val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
                 if (granted) openLibrary() else access = LibraryAccess.DENIED
             }
             var showWelcome by rememberSaveable { mutableStateOf(!choices.getBoolean(WELCOMED, false)) }
             // Sem esta permissão o app do Spotify não acha o aparelho. Recusada, a tentativa segue e a tela explica o que fazer.
             val localNetwork = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { spotify.startPairing() }
-            PlayerTheme {
-                PlayerApp(
-                    services = services,
-                    navigator = navigator,
-                    access = access,
-                    readingLibrary = reading,
-                    requestAccess = {
-                        // Depois de duas recusas o Android não mostra mais o pedido, só as configurações resolvem.
-                        if (access == LibraryAccess.DENIED && !shouldShowRequestPermissionRationale(MediaStoreLibrary.AUDIO_PERMISSION)) {
-                            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
-                        } else {
-                            permission.launch(MediaStoreLibrary.AUDIO_PERMISSION)
-                        }
+            var appearance by remember { mutableStateOf(Appearance.decode(choices.getString(APPEARANCE, null))) }
+            PlayerApp(
+                services = services,
+                navigator = navigator,
+                appearance = AppearanceHost(
+                    appearance,
+                    change = {
+                        appearance = it
+                        choices.edit().putString(APPEARANCE, it.encode()).apply()
                     },
-                    scope = processScope,
-                    showWelcome = showWelcome,
-                    onWelcomeDone = {
-                        choices.edit().putBoolean(WELCOMED, true).apply()
-                        showWelcome = false
-                    },
-                    pairSpotify = {
-                        if (Build.VERSION.SDK_INT >= 37) localNetwork.launch(Manifest.permission.ACCESS_LOCAL_NETWORK) else spotify.startPairing()
-                    },
-                    diagnostics = { Diagnostics(controller.engine, spotify, it) },
-                )
-            }
+                    reduceMotion = remember { Settings.Global.getFloat(contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f },
+                    setDarkBarIcons = ::setDarkBarIcons,
+                ),
+                access = access,
+                readingLibrary = reading,
+                requestAccess = {
+                    // Depois de duas recusas o Android não mostra mais o pedido, só as configurações resolvem.
+                    if (access == LibraryAccess.DENIED && !shouldShowRequestPermissionRationale(MediaStoreLibrary.AUDIO_PERMISSION)) {
+                        startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+                    } else {
+                        permission.launch(MediaStoreLibrary.AUDIO_PERMISSION)
+                    }
+                },
+                scope = processScope,
+                showWelcome = showWelcome,
+                onWelcomeDone = {
+                    choices.edit().putBoolean(WELCOMED, true).apply()
+                    showWelcome = false
+                },
+                pairSpotify = {
+                    if (Build.VERSION.SDK_INT >= 37) localNetwork.launch(Manifest.permission.ACCESS_LOCAL_NETWORK) else spotify.startPairing()
+                },
+                diagnostics = { Diagnostics(controller.engine, spotify, it) },
+            )
         }
+    }
+
+    /** O tema pode ser claro com o Android no escuro, então o padrão do sistema não serve. */
+    private fun setDarkBarIcons(dark: Boolean) = WindowCompat.getInsetsController(window, window.decorView).run {
+        isAppearanceLightStatusBars = dark
+        isAppearanceLightNavigationBars = dark
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -121,7 +138,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private companion object { const val WELCOMED = "boas_vindas" }
+    private companion object {
+        const val WELCOMED = "boas_vindas"
+        const val APPEARANCE = "aparencia"
+    }
 }
 
 @Composable

@@ -39,17 +39,22 @@ internal fun JSONObject.toTrack(album: SpotifyCollection? = null): Track? {
 internal fun JSONObject.artistNames(): String? =
     optJSONArray("artists").objects().mapNotNull { it.text("name") }.joinToString(", ").ifEmpty { null }
 
-/** A menor capa que ainda fica nítida em uma lista. */
-internal fun JSONObject.cover(): String? {
+/** A menor capa com pelo menos [width] pontos, para ficar nítida sem baixar demais. */
+internal fun JSONObject.cover(width: Int = 200): String? {
     val images = optJSONArray("images").objects()
-    return (images.filter { it.optInt("width") >= 200 }.minByOrNull { it.optInt("width") } ?: images.firstOrNull())?.text("url")
+    return (images.filter { it.optInt("width") >= width }.minByOrNull { it.optInt("width") } ?: images.maxByOrNull { it.optInt("width") })?.text("url")
 }
 
 internal fun JSONObject.toAlbum(): SpotifyCollection? =
-    text("uri")?.let { SpotifyCollection(it, text("name").orEmpty(), artistNames(), cover()) }
+    text("uri")?.let { SpotifyCollection(it, text("name").orEmpty(), artistNames(), cover(CARD_PX)) }
 
 internal fun JSONObject.toPlaylist(): SpotifyCollection? =
-    text("uri")?.let { SpotifyCollection(it, text("name").orEmpty(), optJSONObject("owner")?.text("display_name"), cover()) }
+    text("uri")?.let { SpotifyCollection(it, text("name").orEmpty(), optJSONObject("owner")?.text("display_name"), cover(CARD_PX)) }
+
+internal fun JSONObject.toArtist(): SpotifyCollection? =
+    text("uri")?.let { SpotifyCollection(it, text("name").orEmpty(), "Artista", cover(CARD_PX)) }
+
+private const val CARD_PX = 400
 
 internal fun <T> JSONObject.toPage(convert: (JSONObject) -> T?): SpotifyPage<T> {
     val received = optJSONArray("items")

@@ -24,5 +24,6 @@ kotlin {
             implementation(project(":core:dsp"))
             implementation(project(":design-system"))
         }
+        commonTest.dependencies { implementation(kotlin("test")) }
     }
 }

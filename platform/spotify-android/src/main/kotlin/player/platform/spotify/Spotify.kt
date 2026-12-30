@@ -64,7 +64,7 @@ class Spotify(private val context: Context, private val scope: CoroutineScope, k
     val catalog: SpotifyCatalog get() = api
 
     init {
-        mutable.update { it.copy(hasClientId = auth.hasClientId, signedIn = auth.isSignedIn) }
+        mutable.update { it.copy(hasClientId = auth.hasClientId, signedIn = auth.isSignedIn, needsNewSignIn = !auth.hasFullAccess) }
     }
 
     override fun saveClientId(clientId: String) {
@@ -79,7 +79,7 @@ class Spotify(private val context: Context, private val scope: CoroutineScope, k
     /** Chamado quando o navegador devolve a pessoa ao app. */
     fun finishSignIn(answer: Uri) = work("Entrando no Spotify") {
         auth.finishSignIn(answer.getQueryParameter("code"), answer.getQueryParameter("state"), answer.getQueryParameter("error"))
-        mutable.update { it.copy(signedIn = true) }
+        mutable.update { it.copy(signedIn = true, needsNewSignIn = false) }
     }
 
     override fun signOut() {

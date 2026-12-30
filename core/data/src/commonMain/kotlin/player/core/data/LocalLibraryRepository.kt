@@ -69,4 +69,5 @@ private fun ScannedTrack.toEntity(id: Long) = TrackEntity(
 
 internal fun TrackEntity.toTrack() = Track(
     id, uri, title, artist, album, albumId, albumArtist, discNumber, trackNumber, year, durationMs, addedAtSeconds,
+    folder = path.substringBeforeLast('/', "").ifEmpty { null },
 )

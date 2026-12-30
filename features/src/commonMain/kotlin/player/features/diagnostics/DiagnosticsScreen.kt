@@ -10,9 +10,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -24,11 +22,13 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import player.core.dsp.EqualizerSettings
+import player.designsystem.LookButton
+import player.designsystem.LookSwitch
 import kotlin.math.roundToInt
 
 data class Reading(val name: String, val value: String)
 
-/** Equalizador e medições, sem visual final. O equalizador ganha tela própria na etapa 4. */
+/** Equalizador e medições. O equalizador ganha tela própria na etapa 4. */
 @Composable
 fun DiagnosticsScreen(
     version: String,
@@ -45,7 +45,7 @@ fun DiagnosticsScreen(
         Text("Versão $version", color = MaterialTheme.colorScheme.onSurfaceVariant)
         Equalizer(equalizer, changeEqualizer)
         Readings(readings)
-        OutlinedButton(onClick = resetMeter) { Text("Zerar a medição da tela apagada") }
+        LookButton("Zerar a medição da tela apagada", resetMeter, main = false)
     }
 }
 
@@ -61,7 +61,7 @@ private fun Equalizer(settings: EqualizerSettings, onChange: (EqualizerSettings)
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text("Equalizador", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-            Switch(checked = settings.enabled, onCheckedChange = null)
+            LookSwitch(settings.enabled)
         }
         Row {
             TextButton(onClick = { onChange(EqualizerSettings(true, DEEP_BASS)) }) { Text("Graves profundos") }

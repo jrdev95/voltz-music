@@ -19,6 +19,12 @@ class LibraryIndex(tracks: List<Track>) {
         }
         .sortedBy { sortKey(it.name) }
 
+    /** Só as pastas que têm músicas, cada uma com as que estão direto nela. */
+    val folders: List<Folder> = tracks.filter { it.folder != null }
+        .groupBy { it.folder!! }
+        .map { (path, songs) -> folder(path, songs) }
+        .sortedWith(compareBy({ sortKey(it.name) }, { it.path }))
+
     private val searchable by lazy {
         this.tracks.map { foldText("${it.title} ${it.artist.orEmpty()} ${it.album.orEmpty()}") }
     }
@@ -34,6 +40,17 @@ class LibraryIndex(tracks: List<Track>) {
         val words = foldText(query).split(' ').filter { it.isNotEmpty() }
         if (words.isEmpty()) return tracks
         return tracks.filterIndexed { i, _ -> words.all { it in searchable[i] } }
+    }
+
+    private fun folder(path: String, songs: List<Track>): Folder {
+        val volume = if (path.substringBefore('/') == "external_primary") "Armazenamento interno" else "Cartão de memória"
+        val inside = path.substringAfter('/', "").trim('/')
+        return Folder(
+            path = path,
+            name = inside.substringAfterLast('/').ifEmpty { volume },
+            parent = if (inside.isEmpty()) "" else listOf(volume, inside.substringBeforeLast('/', "")).filter { it.isNotEmpty() }.joinToString("/"),
+            tracks = songs.sortedWith(compareBy({ sortKey(it.title) }, { it.id })),
+        )
     }
 
     private fun album(id: Long, songs: List<Track>): Album {

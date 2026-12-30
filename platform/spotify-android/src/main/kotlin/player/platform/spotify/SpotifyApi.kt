@@ -2,6 +2,9 @@ package player.platform.spotify
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runInterruptible
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
@@ -14,6 +17,7 @@ import org.json.JSONObject
 import player.core.domain.SpotifyCatalog
 import player.core.domain.SpotifyCollection
 import player.core.domain.SpotifyException
+import player.core.domain.SpotifyHome
 import player.core.domain.SpotifyPage
 import player.core.domain.SpotifySearch
 import player.core.domain.Track
@@ -23,14 +27,51 @@ import java.io.IOException
 internal class SpotifyApi(private val http: OkHttpClient, private val auth: SpotifyAuth) : SpotifyCatalog {
     override suspend fun search(query: String): SpotifySearch {
         if (query.isBlank()) return SpotifySearch()
-        val found = get("search", "q" to query.trim().take(250), "type" to "track,album,playlist", "limit" to "10")
+        val found = get("search", "q" to query.trim().take(250), "type" to "track,artist,album,playlist", "limit" to "10")
         fun list(name: String) = found.optJSONObject(name)?.optJSONArray("items").objects()
         return SpotifySearch(
             tracks = list("tracks").mapNotNull { it.toTrack() },
             albums = list("albums").mapNotNull { it.toAlbum() },
             playlists = list("playlists").mapNotNull { it.toPlaylist() },
+            artists = list("artists").mapNotNull { it.toArtist() },
         )
     }
+
+    override suspend fun home(): SpotifyHome = coroutineScope {
+        val failures = mutableListOf<SpotifyException>()
+        suspend fun part(path: String, vararg query: Pair<String, String>): JSONObject? = try {
+            get(path, *query)
+        } catch (e: SpotifyException) {
+            synchronized(failures) { failures += e }
+            null
+        }
+        val profile = async { part("me") }
+        val recent = async { part("me/player/recently-played", "limit" to "50") }
+        val tracks = async { part("me/top/tracks", "limit" to "50", "time_range" to "short_term") }
+        val artists = async { part("me/top/artists", "limit" to "20", "time_range" to "medium_term") }
+        val playlists = async { part("me/playlists", "limit" to "50") }
+        val albums = async { part("me/albums", "limit" to "20") }
+        val parts = listOf(profile, recent, tracks, artists, playlists, albums)
+        if (parts.awaitAll().all { it == null }) throw failures.first()
+
+        fun items(part: JSONObject?) = part?.optJSONArray("items").objects()
+        val top = items(tracks.await())
+        val (bySpotify, others) = items(playlists.await()).partition { it.optJSONObject("owner")?.text("id") == "spotify" }
+        SpotifyHome(
+            name = profile.await()?.text("display_name"),
+            madeForYou = bySpotify.mapNotNull { it.toPlaylist() },
+            recent = items(recent.await()).mapNotNull { it.optJSONObject("track")?.optJSONObject("album")?.toAlbum() }.distinctBy { it.uri },
+            topTracks = top.mapNotNull { it.toTrack() }.take(10),
+            topArtists = items(artists.await()).mapNotNull { it.toArtist() },
+            lovedAlbums = top.mapNotNull { it.optJSONObject("album")?.toAlbum() }.distinctBy { it.uri }.take(20),
+            playlists = others.mapNotNull { it.toPlaylist() },
+            albums = items(albums.await()).mapNotNull { it.optJSONObject("album")?.toAlbum() },
+        )
+    }
+
+    override suspend fun artistAlbums(artist: SpotifyCollection, offset: Int) = get(
+        "artists/${artist.uri.substringAfterLast(':')}/albums", "include_groups" to "album,single", "limit" to "10", "offset" to "$offset",
+    ).toPage { it.toAlbum() }
 
     override suspend fun playlists(offset: Int) = get("me/playlists", *paging(offset)).toPage { it.toPlaylist() }
 
@@ -42,8 +83,10 @@ internal class SpotifyApi(private val http: OkHttpClient, private val auth: Spot
         val id = collection.uri.substringAfterLast(':')
         return if (collection.uri.startsWith("spotify:album:")) {
             get("albums/$id/tracks", *paging(offset)).toPage { it.toTrack(collection) }
-        } else {
+        } else try {
             get("playlists/$id/items", *paging(offset)).toPage { (it.optJSONObject("item") ?: it.optJSONObject("track"))?.toTrack() }
+        } catch (_: Hidden) {
+            SpotifyPage(emptyList(), null, 0)
         }
     }
 
@@ -96,6 +139,7 @@ internal class SpotifyApi(private val http: OkHttpClient, private val auth: Spot
                 token = auth.token(rejected = token)
                 continue
             }
+            if (path.startsWith("playlists/") && (status == 403 || status == 404)) throw Hidden()
             throw SpotifyException(
                 when (status) {
                     401 -> "O Spotify recusou o acesso. Entre de novo."
@@ -108,6 +152,9 @@ internal class SpotifyApi(private val http: OkHttpClient, private val auth: Spot
         }
         error("inalcançável")
     }
+
+    /** Playlists do Spotify e as de outras pessoas podem ter o conteúdo escondido. */
+    private class Hidden : SpotifyException("O Spotify não mostra o conteúdo desta playlist.")
 
     private companion object { val JSON = "application/json".toMediaType() }
 }

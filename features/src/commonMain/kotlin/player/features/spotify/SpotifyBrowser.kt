@@ -8,29 +8,58 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalUriHandler
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import player.core.domain.SpotifyCatalog
 import player.core.domain.SpotifyCollection
 import player.core.domain.SpotifyException
+import player.core.domain.SpotifyHome
 import player.core.domain.SpotifyPage
 import player.core.domain.Track
 
 /** Listas já baixadas, para voltar a uma tela sem pedir tudo de novo ao Spotify. Só na memória. */
 internal class SpotifyBrowser(val catalog: SpotifyCatalog, private val scope: CoroutineScope) {
-    var playlists = PagedList(scope) { catalog.playlists(it) }
+    val playlists = PagedList(scope) { catalog.playlists(it) }
+    val albums = PagedList(scope) { catalog.albums(it) }
+    val saved = PagedList(scope) { catalog.savedTracks(it) }
+    var home by mutableStateOf<SpotifyHome?>(null)
         private set
-    var albums = PagedList(scope) { catalog.albums(it) }
+    var homeError by mutableStateOf<String?>(null)
         private set
-    var saved = PagedList(scope) { catalog.savedTracks(it) }
+
+    /** A pessoa pediu para atualizar e a resposta ainda não chegou. */
+    var refreshing by mutableStateOf(false)
         private set
+    private var loadingHome: Job? = null
+    private val artists = HashMap<String, PagedList<SpotifyCollection>>()
     private val collections = HashMap<String, PagedList<Track>>()
 
     fun tracks(collection: SpotifyCollection) =
         collections.getOrPut(collection.uri) { PagedList(scope) { catalog.tracks(collection, it) } }
 
+    fun albumsOf(artist: SpotifyCollection) =
+        artists.getOrPut(artist.uri) { PagedList(scope) { catalog.artistAlbums(artist, it) } }
+
+    fun loadHome() {
+        if (loadingHome?.isActive == true) return
+        homeError = null
+        loadingHome = scope.launch {
+            try {
+                home = catalog.home()
+            } catch (e: SpotifyException) {
+                homeError = e.message
+            } finally {
+                refreshing = false
+            }
+        }
+    }
+
     fun refresh() {
+        refreshing = true
         collections.clear()
-        listOf(playlists, albums, saved).forEach { it.restart() }
+        artists.clear()
+        listOf(playlists, albums, saved).forEach { it.reset() }
+        loadHome()
     }
 }
 
@@ -67,10 +96,10 @@ internal class PagedList<T>(private val scope: CoroutineScope, private val load:
         }
     }
 
-    fun restart() {
+    /** Esquece o que baixou. A lista recarrega quando voltar à tela. */
+    fun reset() {
         next = 0
         total = null
-        more()
     }
 }
 

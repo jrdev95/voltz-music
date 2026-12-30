@@ -12,12 +12,17 @@ android {
         applicationId = "app.voltz.music"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 9
-        versionName = "0.3.0"
+        versionCode = 12
+        versionName = "0.4.1"
     }
     buildTypes {
         // Assinada com a chave de teste para instalar por cima. A chave definitiva vem antes da distribuição.
-        release { signingConfig = signingConfigs.getByName("debug") }
+        release {
+            signingConfig = signingConfigs.getByName("debug")
+            // Sem otimizar, o Compose perde quadros nas animações.
+            isMinifyEnabled = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "regras-r8.pro")
+        }
     }
     buildFeatures {
         compose = true

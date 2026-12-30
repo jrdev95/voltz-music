@@ -20,6 +20,8 @@ data class Track(
     val addedAtSeconds: Long,
     /** Só nas músicas do Spotify. As locais têm a capa no próprio arquivo. */
     val coverUrl: String? = null,
+    /** Volume e pasta do arquivo, como "external_primary/Music/Rock". Só nas locais. */
+    val folder: String? = null,
 ) {
     val isSpotify: Boolean get() = uri.startsWith("spotify:")
 }
@@ -34,5 +36,8 @@ data class Album(
 )
 
 data class Artist(val name: String, val tracks: List<Track>)
+
+/** Uma pasta com músicas dentro. [parent] é o caminho até ela, vazio quando está na raiz. */
+data class Folder(val path: String, val name: String, val parent: String, val tracks: List<Track>)
 
 data class Playlist(val id: Long, val name: String, val trackCount: Int)

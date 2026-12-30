@@ -59,4 +59,20 @@ class LibraryIndexTest {
         val index = LibraryIndex(listOf(track(1), track(2)))
         assertEquals(listOf(2L, 1L), index.tracks(listOf(2, 7, 1)).map { it.id })
     }
+
+    @Test
+    fun groupsTracksByTheFolderTheyAreIn() {
+        val index = LibraryIndex(
+            listOf(
+                track(1, "B").copy(folder = "external_primary/Music/Rock"),
+                track(2, "A").copy(folder = "external_primary/Music/Rock"),
+                track(3).copy(folder = "external_primary/Music"),
+                track(4).copy(folder = "1a2b-3c4d"),
+                track(5),
+            ),
+        )
+        assertEquals(listOf("Cartão de memória", "Music", "Rock"), index.folders.map { it.name })
+        assertEquals(listOf("", "Armazenamento interno", "Armazenamento interno/Music"), index.folders.map { it.parent })
+        assertEquals(listOf(2L, 1L), index.folders.last().tracks.map { it.id })
+    }
 }

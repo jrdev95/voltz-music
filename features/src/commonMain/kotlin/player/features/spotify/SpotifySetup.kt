@@ -12,11 +12,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -32,9 +30,13 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import player.core.domain.SpotifyAccount
 import player.core.domain.SpotifyState
+import player.designsystem.LookButton
 import player.designsystem.PlayerIcons
+import player.designsystem.look
+import player.features.LocalBottomSpace
 
 /** Primeira abertura: entrar no Spotify ou seguir só com as músicas do aparelho. */
 @Composable
@@ -45,13 +47,14 @@ internal fun WelcomeScreen(spotify: SpotifyAccount, onDone: () -> Unit, openSpot
         Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(32.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.Bottom),
     ) {
-        Text("VoltzMusic", style = MaterialTheme.typography.displaySmall)
+        Text("VoltzMusic", style = look.type.title.copy(fontSize = 44.sp, lineHeight = 48.sp))
         Text("Toque as músicas do celular e, se quiser, as da sua conta do Spotify, tudo neste app.", style = MaterialTheme.typography.titleMedium)
         Text(
             "O Spotify exige conta Premium e um preparo de alguns minutos, só na primeira vez.",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Button(
+        LookButton(
+            "Entrar com o Spotify",
             onClick = {
                 // Sem o Client ID ainda não há página de login: a área do Spotify mostra como criar o seu.
                 if (state.hasClientId && !state.signedIn) spotify.signInUrl()?.let(links::openUri)
@@ -59,19 +62,19 @@ internal fun WelcomeScreen(spotify: SpotifyAccount, onDone: () -> Unit, openSpot
                 onDone()
             },
             modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
-        ) { Text("Entrar com o Spotify") }
-        OutlinedButton(onClick = onDone, modifier = Modifier.fillMaxWidth()) { Text("Pular e usar o player local") }
+        )
+        LookButton("Pular e usar o player local", onDone, Modifier.fillMaxWidth(), main = false)
         Text(
-            "Se pular, você pode entrar depois, na aba Spotify.",
+            "Se pular, você pode entrar depois, em Início.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
 
-/** O preparo, um passo de cada vez. Depois de pronto, serve para trocar ou refazer qualquer parte. */
+/** O preparo, um passo de cada vez. [signInOnly] mostra só o que falta para ver a home. Depois de pronto, serve para trocar ou refazer qualquer parte. */
 @Composable
-internal fun SpotifySetup(spotify: SpotifyAccount, pair: () -> Unit, modifier: Modifier = Modifier) {
+internal fun SpotifySetup(spotify: SpotifyAccount, pair: () -> Unit, signInOnly: Boolean, modifier: Modifier = Modifier) {
     val state by spotify.state.collectAsState()
     val links = LocalUriHandler.current
     var changing by remember { mutableStateOf<Int?>(null) }
@@ -79,7 +82,7 @@ internal fun SpotifySetup(spotify: SpotifyAccount, pair: () -> Unit, modifier: M
     val current = steps.indexOf(false).takeIf { it >= 0 }
 
     Column(
-        modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 12.dp).widthIn(max = 640.dp),
+        modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 12.dp).padding(bottom = LocalBottomSpace.current).widthIn(max = 640.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         if (!state.supported) {
@@ -87,7 +90,8 @@ internal fun SpotifySetup(spotify: SpotifyAccount, pair: () -> Unit, modifier: M
             return@Column
         }
         if (current != null) Text(
-            "São cinco passos, só na primeira vez. Suas chaves ficam apenas neste celular.",
+            if (signInOnly) "São dois passos para entrar, só na primeira vez. O que você digitar fica apenas neste celular."
+            else "Falta pouco para a música tocar aqui. É só na primeira vez, e sua chave fica apenas neste celular.",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         state.error?.let { message ->
@@ -110,7 +114,7 @@ internal fun SpotifySetup(spotify: SpotifyAccount, pair: () -> Unit, modifier: M
             Text("No painel do Spotify, crie um app do tipo Web API. O painel pede um Redirect URI. Use exatamente este:")
             SelectionContainer { Text(spotify.redirectUri, color = MaterialTheme.colorScheme.primary) }
             CopyButton(spotify.redirectUri)
-            OutlinedButton(onClick = { links.openUri("https://developer.spotify.com/dashboard") }) { Text("Abrir o painel") }
+            LookButton("Abrir o painel", { links.openUri("https://developer.spotify.com/dashboard") }, main = false)
             Text("Depois, copie o Client ID e cole aqui. O Client secret não é necessário.")
             SecretField("Client ID", hidden = false, enabled = idle) {
                 spotify.saveClientId(it)
@@ -119,18 +123,19 @@ internal fun SpotifySetup(spotify: SpotifyAccount, pair: () -> Unit, modifier: M
         }
         step(1, "Entrar na conta", "Conectada.", "Entrar de novo") {
             Text("A página oficial do Spotify abre no navegador e depois volta para cá.")
-            Button(onClick = { spotify.signInUrl()?.let(links::openUri); changing = null }, enabled = idle && state.hasClientId) { Text("Entrar com o Spotify") }
+            LookButton("Entrar com o Spotify", { spotify.signInUrl()?.let(links::openUri); changing = null }, enabled = idle && state.hasClientId)
         }
+        if (signInOnly) return@Column
         step(2, "Baixar o Soloist", downloaded(state), "Baixar de novo") {
             Text("É o player oficial do Spotify, que vai tocar dentro do app. São 14 MB, direto do Spotify. Ao usar, você aceita os termos dele.")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { spotify.install(); changing = null }, enabled = idle) { Text("Baixar") }
+                LookButton("Baixar", { spotify.install(); changing = null }, enabled = idle)
                 TextButton(onClick = { links.openUri("https://developer.spotify.com/terms") }) { Text("Ler os termos") }
             }
         }
         step(3, "Chave do Soloist", "Salva.", "Trocar") {
             Text("Crie a sua no painel do Spotify, na página Soloist API Key. Ela é diferente do Client ID.")
-            OutlinedButton(onClick = { links.openUri("https://developer.spotify.com/dashboard") }) { Text("Abrir o painel") }
+            LookButton("Abrir o painel", { links.openUri("https://developer.spotify.com/dashboard") }, main = false)
             SecretField("Chave do Soloist", hidden = true, enabled = idle && state.installed) {
                 spotify.saveKey(it)
                 changing = null
@@ -142,11 +147,11 @@ internal fun SpotifySetup(spotify: SpotifyAccount, pair: () -> Unit, modifier: M
                 Text("Esperando você escolher no app do Spotify.")
                 LinearProgressIndicator(Modifier.fillMaxWidth())
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { links.openUri("https://open.spotify.com") }) { Text("Abrir o Spotify") }
+                    LookButton("Abrir o Spotify", { links.openUri("https://open.spotify.com") })
                     TextButton(onClick = spotify::stopPairing) { Text("Cancelar") }
                 }
             } else {
-                Button(onClick = pair, enabled = idle && state.installed && state.keySaved) { Text("Conectar") }
+                LookButton("Conectar", pair, enabled = idle && state.installed && state.keySaved)
             }
         }
         if (state.signedIn) TextButton(onClick = spotify::signOut) { Text("Sair da conta do Spotify") }
@@ -197,7 +202,7 @@ private fun SecretField(label: String, hidden: Boolean, enabled: Boolean, save: 
         keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password),
         modifier = Modifier.fillMaxWidth(),
     )
-    Button(onClick = { save(text); text = "" }, enabled = enabled && text.isNotBlank()) { Text("Salvar") }
+    LookButton("Salvar", { save(text); text = "" }, enabled = enabled && text.isNotBlank())
 }
 
 @Suppress("DEPRECATION") // A versão nova ainda não tem texto simples no código comum.
@@ -205,8 +210,8 @@ private fun SecretField(label: String, hidden: Boolean, enabled: Boolean, save: 
 private fun CopyButton(text: String) {
     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     var copied by remember { mutableStateOf(false) }
-    OutlinedButton(onClick = {
+    LookButton(if (copied) "Copiado" else "Copiar o Redirect URI", {
         clipboard.setText(androidx.compose.ui.text.AnnotatedString(text))
         copied = true
-    }) { Text(if (copied) "Copiado" else "Copiar o Redirect URI") }
+    }, main = false)
 }

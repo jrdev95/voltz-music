@@ -89,6 +89,6 @@ private val appModule = module {
     single<ArtworkLoader> { ThumbnailArtworkLoader(get(), get<Spotify>()::picture) }
     single {
         val spotify = get<Spotify>()
-        PlayerServices(get(), get(), get(), get(), get(), get(), get(), spotify, spotify.catalog, spotify.player)
+        PlayerServices(get(), get(), get(), get(), get(), get(), get(), spotify, spotify.catalog, spotify.player, quality = { get<Media3PlayerController>().engine.snapshot().format() })
     }
 }

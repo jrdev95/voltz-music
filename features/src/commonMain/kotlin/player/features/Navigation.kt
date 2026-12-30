@@ -11,69 +11,93 @@ sealed interface Screen {
     data class AlbumDetail(val id: Long) : Screen
     data class ArtistDetail(val name: String) : Screen
     data class PlaylistDetail(val id: Long) : Screen
+    data class FolderDetail(val path: String) : Screen
     data object Favorites : Screen
     data object Recent : Screen
     data object MostPlayed : Screen
     data object NowPlaying : Screen
     data object Queue : Screen
     data object Diagnostics : Screen
+    data object Search : Screen
+    data object Settings : Screen
     data object SpotifyHome : Screen
     data object SpotifySaved : Screen
     data object SpotifySetup : Screen
+    data object SpotifyPlaylists : Screen
+    data object SpotifyAlbums : Screen
     data class SpotifyDetail(val collection: SpotifyCollection) : Screen
 }
 
-/** Pilha de telas. Embaixo está sempre uma das áreas: a biblioteca ou o Spotify. */
-class Navigator(initial: List<Screen> = listOf(Screen.Library)) {
+/** As abas da barra de baixo. */
+enum class Tab(val root: Screen) {
+    HOME(Screen.SpotifyHome), SEARCH(Screen.Search), DEVICE(Screen.Library), SETTINGS(Screen.Settings);
+
+    companion object {
+        fun of(root: Screen) = entries.first { it.root == root }
+    }
+}
+
+/** Pilha de telas de cada aba. [start] é a aba em que o app abre, e para onde o Voltar leva antes de sair. */
+class Navigator(private val start: Tab = Tab.DEVICE, initial: List<Screen> = listOf(start.root)) {
     private val stack = mutableStateListOf<Screen>().apply { addAll(initial) }
+
+    /** Onde cada aba ficou quando a pessoa saiu dela. */
+    private val parked = HashMap<Tab, List<Screen>>()
 
     val current: Screen get() = stack.last()
     val depth: Int get() = stack.size
+
+    /** Há uma tela embaixo desta, na mesma aba. */
     val canGoBack: Boolean get() = stack.size > 1
+    val handlesBack: Boolean get() = canGoBack || tab != start
+    val tab: Tab get() = Tab.of(stack.first())
 
     fun open(screen: Screen) {
         if (screen != current) stack.add(screen)
     }
 
-    val root: Screen get() = stack.first()
-
-    /** Troca de área e volta ao começo dela. */
-    fun openRoot(screen: Screen) {
+    /** Vai para a aba, no ponto em que ela ficou. Na aba já aberta, volta ao começo dela. */
+    fun openTab(next: Tab) {
+        val screens = if (next == tab) listOf(next.root) else parked[next] ?: listOf(next.root)
+        parked[tab] = stack.toList()
         stack.clear()
-        stack.add(screen)
+        stack.addAll(screens)
     }
 
     fun back() {
-        if (canGoBack) stack.removeAt(stack.lastIndex)
+        if (canGoBack) stack.removeAt(stack.lastIndex) else if (tab != start) openTab(start)
     }
 
-    /** Abre um álbum ou artista a partir do player, sem deixar o player embaixo. */
+    /** Abre um álbum ou artista do aparelho a partir do player, sem deixar o player embaixo. */
     fun replaceOverlay(screen: Screen) {
         while (current == Screen.NowPlaying || current == Screen.Queue) back()
+        if (tab == Tab.HOME || tab == Tab.SETTINGS) openTab(Tab.DEVICE)
         open(screen)
     }
 
     internal companion object {
         val Saver = listSaver<Navigator, String>(
-            save = { it.stack.map(::encode) },
-            restore = { Navigator(it.mapNotNull(::decode)) },
+            save = { listOf(it.start.name) + it.stack.map(::encode) },
+            restore = { Navigator(Tab.valueOf(it.first()), it.drop(1).mapNotNull(::decode)) },
         )
     }
 }
 
 @Composable
-fun rememberNavigator(): Navigator = rememberSaveable(saver = Navigator.Saver) { Navigator() }
+fun rememberNavigator(start: () -> Tab): Navigator = rememberSaveable(saver = Navigator.Saver) { Navigator(start()) }
 
 private val SIMPLE = listOf(
     Screen.Library, Screen.Favorites, Screen.Recent, Screen.MostPlayed,
-    Screen.NowPlaying, Screen.Queue, Screen.Diagnostics,
+    Screen.NowPlaying, Screen.Queue, Screen.Diagnostics, Screen.Search, Screen.Settings,
     Screen.SpotifyHome, Screen.SpotifySaved, Screen.SpotifySetup,
+    Screen.SpotifyPlaylists, Screen.SpotifyAlbums,
 ).associateBy { it.toString() }
 
 internal fun encode(screen: Screen): String = when (screen) {
     is Screen.AlbumDetail -> "album:${screen.id}"
     is Screen.ArtistDetail -> "artist:${screen.name}"
     is Screen.PlaylistDetail -> "playlist:${screen.id}"
+    is Screen.FolderDetail -> "folder:${screen.path}"
     is Screen.SpotifyDetail -> with(screen.collection) { listOf("spotify:", uri, title, detail.orEmpty(), coverUrl.orEmpty()).joinToString(SEPARATOR) }
     else -> screen.toString()
 }
@@ -82,6 +106,7 @@ internal fun decode(text: String): Screen? = SIMPLE[text] ?: when (text.substrin
     "album" -> Screen.AlbumDetail(text.substringAfter(':').toLong())
     "artist" -> Screen.ArtistDetail(text.substringAfter(':'))
     "playlist" -> Screen.PlaylistDetail(text.substringAfter(':').toLong())
+    "folder" -> Screen.FolderDetail(text.substringAfter(':'))
     "spotify" -> text.split(SEPARATOR).takeIf { it.size == 5 }
         ?.let { Screen.SpotifyDetail(SpotifyCollection(it[1], it[2], it[3].ifEmpty { null }, it[4].ifEmpty { null })) }
     else -> null

@@ -32,6 +32,9 @@ internal class SpotifyAuth(private val http: OkHttpClient, private val secrets: 
     val hasClientId get() = "client_id" in secrets
     val isSignedIn get() = "refresh_token" in secrets
 
+    /** O login atual cobre tudo o que o app usa hoje. */
+    val hasFullAccess get() = FULL_ACCESS in secrets
+
     fun signInUrl(): String? {
         val client = clientId ?: return null
         val verifier = randomText(64)
@@ -61,6 +64,7 @@ internal class SpotifyAuth(private val http: OkHttpClient, private val secrets: 
         requestToken(
             "grant_type" to "authorization_code", "code" to code, "redirect_uri" to REDIRECT_URI, "code_verifier" to verifier,
         )
+        secrets[FULL_ACCESS] = "sim"
     }
 
     /** Um token válido, renovado se preciso. [rejected] é um que a API acabou de recusar. */
@@ -73,6 +77,7 @@ internal class SpotifyAuth(private val http: OkHttpClient, private val secrets: 
     fun signOut() {
         accessToken = null
         secrets["refresh_token"] = null
+        secrets[FULL_ACCESS] = null
     }
 
     private suspend fun requestToken(vararg fields: Pair<String, String>): String = withContext(Dispatchers.IO) {
@@ -105,7 +110,9 @@ internal class SpotifyAuth(private val http: OkHttpClient, private val secrets: 
 
     companion object {
         const val REDIRECT_URI = "voltzmusic-login://callback"
-        private const val SCOPES = "user-read-playback-state user-modify-playback-state playlist-read-private user-library-read user-library-modify"
+        private const val SCOPES = "user-read-playback-state user-modify-playback-state playlist-read-private user-library-read user-library-modify user-top-read user-read-recently-played"
+        /** Trocar o nome sempre que [SCOPES] crescer: quem já entrou é convidado a entrar de novo. */
+        private const val FULL_ACCESS = "acesso_com_historico"
         private const val LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 
         private fun randomText(size: Int) = SecureRandom().let { random -> String(CharArray(size) { LETTERS[random.nextInt(LETTERS.length)] }) }

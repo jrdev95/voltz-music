@@ -1,6 +1,8 @@
 package player.app
 
 import android.os.Build
+import androidx.media3.common.C
+import player.core.domain.AudioFormat
 import player.features.diagnostics.Reading
 import player.platform.audio.AudioSnapshot
 import player.platform.audio.ScreenOffResult
@@ -51,6 +53,28 @@ internal fun AudioSnapshot.toReadings(equalizerOn: Boolean): List<Reading> = bui
     decoderName?.let { add(Reading("Decodificador", it)) }
     add(Reading("Aparelho", "${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}"))
 }
+
+/** O formato que o decodificador leu do arquivo. Nada é deduzido pelo nome. */
+internal fun AudioSnapshot.format(): AudioFormat? {
+    val type = sourceMimeType?.substringAfter('/') ?: return null
+    return AudioFormat(
+        codec = when (type) {
+            "mpeg" -> "MP3"
+            "mp4a-latm" -> "AAC"
+            "raw" -> "WAV"
+            else -> type.uppercase()
+        },
+        sampleRateHz = sourceSampleRateHz,
+        bitsPerSample = when (sourceEncoding) {
+            C.ENCODING_PCM_16BIT -> 16
+            C.ENCODING_PCM_24BIT -> 24
+            C.ENCODING_PCM_32BIT, C.ENCODING_PCM_FLOAT -> 32
+            else -> null
+        }.takeIf { type in LOSSLESS },
+    )
+}
+
+private val LOSSLESS = setOf("flac", "alac", "raw")
 
 internal fun SoundReport.toReadings(): List<Reading> = buildList {
     if (format != null) {

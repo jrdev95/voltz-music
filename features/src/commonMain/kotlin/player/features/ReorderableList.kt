@@ -1,5 +1,6 @@
 package player.features
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.PaddingValues
@@ -24,6 +25,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.zIndex
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import player.designsystem.look
 
 /**
  * Lista que muda de ordem pela alça. Durante o arraste a ordem é só visual; [onMove] é chamado uma
@@ -54,7 +56,7 @@ internal fun <T> ReorderableList(
             val dragging = drag.draggedKey == id
             row(
                 item,
-                if (dragging) Modifier.zIndex(1f).graphicsLayer { translationY = drag.offset } else Modifier.animateItem(),
+                if (dragging) Modifier.zIndex(1f).graphicsLayer { translationY = drag.offset }.background(look.colors.background) else Modifier.animateItem(),
                 Modifier
                     .pointerInput(id) {
                         detectDragGestures(

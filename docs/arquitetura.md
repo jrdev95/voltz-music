@@ -41,6 +41,7 @@ O **Soloist** é um player oficial do Spotify, sem interface própria, liberado 
 - A Web API busca músicas e escolhe o que tocar. Pausar, pular e avançar vão direto ao Soloist, por um canal que só existe dentro do aparelho.
 - Uma só notificação e os botões do fone comandam a fonte que tocou por último. Uma fonte pausa a outra, e as filas não se misturam.
 - O login usa a página oficial, sem Client secret. Os tokens ficam cifrados pelo Android Keystore, e a chave do Soloist fica com o próprio Soloist, na área privada do app.
+- Quem entrou abre o app na home do Spotify: tocadas recentemente, mais ouvidos, playlists e álbuns. As recomendações da home oficial não existem na API pública. As músicas do aparelho ficam em outra aba da barra flutuante. Puxar a tela para baixo atualiza a home.
 - Parado por 5 minutos, o Soloist desliga. Ao tocar de novo, volta ao mesmo ponto.
 
 **Antes de distribuir:** incluir o logotipo oficial na área do Spotify, os avisos de licença das bibliotecas do Debian e confirmar com o Spotify o uso do Soloist no Android.
@@ -58,7 +59,7 @@ Recomendo **Apache 2.0**: permite uso livre e inclui proteção sobre patentes.
 
 ## 3. Tecnologias
 
-Combinação validada na etapa 0, em 28/12/2026. O Compose 1.13.0 já existe, mas exige o Android SDK 37.1, e o projeto usa o 37.0. Com ele viria também o Material 3 1.13.0. Decidir a atualização antes da etapa 3, que precisa dos componentes Expressive.
+Combinação validada na etapa 0, em 28/12/2026. O Compose 1.13.0 já existe, mas exige o Android SDK 37.1, e o projeto usa o 37.0. Com ele viria também o Material 3 1.13.0. A etapa 3 não precisou dela: os componentes Expressive são desenhados no projeto.
 
 | Parte | Escolha | Versão |
 |---|---|---|
@@ -273,6 +274,27 @@ No S24 Ultra, o usuário informou que tudo funcionou, depois de receber como rot
 Telas de início, biblioteca, busca, player e ajustes nos três temas, em claro e escuro, com mini player e transições.
 **Referência:** `referencias/temas-app-de-video.mp4`, os mesmos três temas no app de vídeo do usuário, além dos mockups aprovados.
 **Pronta quando:** trocar o tema durante a música não interrompe o som nem muda de tela, e a rolagem fica fluida no S24 Ultra.
+
+**Situação em 28/12/2026: entregue na 0.4.0, falta confirmar no S24 Ultra.** Conferido no emulador (Android 16, sem placa de vídeo), com músicas mudas:
+
+| Verificação | Resultado |
+|---|---|
+| Telas | Início, biblioteca, busca, fila, player, ajustes e Spotify vistos nos três temas. Claro, escuro, preto puro, letra em 1,5 vez e celular deitado vistos nas telas principais, não em toda combinação |
+| Troca de tema com música tocando | O som seguiu, a tela e o ponto da rolagem ficaram iguais |
+| Rolagem com 3.020 músicas, quadros atrasados | Nothing 0%, HyperOS 7% a 8% (2% com visuais leves), Material 10% antes da última melhoria |
+| Contraste de texto com 216 combinações de cores de capa | Aprovado em teste automático |
+| Spotify | Telas vistas com dados simulados, sem a conta real |
+
+Diferenças em relação aos desenhos:
+
+- A 0.4.1 trouxe a barra flutuante, a pedido do usuário: Início, Buscar, Celular e Ajustes, com desenho próprio em cada tema. Ela substitui a troca de área no alto e o menu da home. Conta e som do Spotify ficam em Ajustes.
+- "Celular" mostra músicas, pastas, álbuns, artistas e playlists. A busca é uma só, com escolha entre Spotify e Celular, sem misturar os resultados.
+- A 0.4.1 é reduzida pelo R8: o APK caiu de 40 MB para 13 MB. As classes do projeto são mantidas inteiras em `regras-r8.pro`.
+- Com duas placas de vidro na tela, o HyperOS calcula o vidro em meia resolução e guarda a sombra pronta. No emulador, sem placa de vídeo e com música tocando, os quadros atrasados na rolagem caíram de 39% para 14% a 17%, e ao abrir e fechar o player, de 44% para 18% a 28%. Falta medir no S24 Ultra. Os visuais leves tiraram quase todo o atraso da rolagem (menos de 1%).
+- A letra da música entra na etapa 4. O player ainda não mostra o lugar dela.
+- As colunas do Nothing são decorativas: cada música tem um desenho fixo, que não vem do som.
+- As capas do Spotify aparecem inteiras, sem recorte, dissolução ou selo, por exigência dele.
+- Os componentes Expressive foram desenhados no projeto, sem trocar a versão do Compose.
 
 ### Etapa 4: Equalizador e letras
 Equalizador gráfico, predefinições, pré-amplificação, limiter, perfis por saída e letras locais sincronizadas.

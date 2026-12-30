@@ -67,6 +67,7 @@ class SoloistPlayerControllerTest {
     private val requests = java.util.concurrent.CopyOnWriteArrayList<Pair<String, String>>()
     private var refreshAnswer = 200 to """{"access_token":"novo","expires_in":3600}"""
     private var accepted = "novo"
+    private val answers = mutableMapOf<String, Pair<Int, String>>()
     private val http = OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
         val request = chain.request()
         val body = Buffer().also { request.body?.writeTo(it) }.readUtf8()
@@ -74,6 +75,7 @@ class SoloistPlayerControllerTest {
         val (code, text) = when {
             request.url.host == "accounts.spotify.com" -> refreshAnswer
             request.header("Authorization") != "Bearer $accepted" -> 401 to "{}"
+            request.url.encodedPath in answers -> answers.getValue(request.url.encodedPath)
             request.url.encodedPath.endsWith("/devices") -> 200 to """{"devices":[{"id":null,"name":"Teste"},{"id":"certo","name":"Teste"}]}"""
             request.url.encodedPath.endsWith("/contains") -> 200 to "[true]"
             else -> 204 to ""
@@ -240,6 +242,40 @@ class SoloistPlayerControllerTest {
         assertTrue(runCatching { api.isSaved("spotify:track:1") }.exceptionOrNull() is SpotifyException)
         assertFalse(auth.isSignedIn)
         assertTrue(signedOut != null)
+    }
+
+    @Test
+    fun homeShowsWhatArrivedAndOnlyFailsWithNothing() = runBlocking {
+        val album = """{"uri":"spotify:album:a","name":"Disco","artists":[{"name":"Ana"}]}"""
+        val track = """{"uri":"spotify:track:1","name":"Um","album":$album}"""
+        listOf("me", "me/player/recently-played", "me/top/tracks", "me/top/artists", "me/playlists", "me/albums").forEach { answers["/v1/$it"] = 403 to "{}" }
+        assertTrue(runCatching { api.home() }.exceptionOrNull() is SpotifyException)
+        answers["/v1/me"] = 200 to """{"display_name":"Dell"}"""
+        answers["/v1/me/player/recently-played"] = 200 to """{"items":[{"track":$track},{"track":$track}]}"""
+        answers["/v1/me/playlists"] = 200 to """{"items":[{"uri":"spotify:playlist:1","name":"Descobertas","owner":{"id":"spotify"}},{"uri":"spotify:playlist:2","name":"Minha","owner":{"id":"eu"}},null]}"""
+        val home = api.home()
+        assertEquals("Dell", home.name)
+        assertEquals(listOf("Disco"), home.recent.map { it.title })
+        assertEquals(listOf("Descobertas"), home.madeForYou.map { it.title })
+        assertEquals(listOf("Minha"), home.playlists.map { it.title })
+        assertTrue(home.topTracks.isEmpty())
+    }
+
+    @Test
+    fun hiddenPlaylistIsEmptyInsteadOfAnError() = runBlocking {
+        answers["/v1/playlists/p/items"] = 404 to "{}"
+        assertEquals(0, api.tracks(playlist, 0).items.size)
+    }
+
+    @Test
+    fun oldSignInAsksForTheNewAccess() = runBlocking {
+        assertFalse(auth.hasFullAccess)
+        auth.signInUrl()
+        refreshAnswer = 200 to """{"access_token":"a","expires_in":3600,"refresh_token":"r2"}"""
+        auth.finishSignIn("codigo", secrets["state"], null)
+        assertTrue(auth.hasFullAccess)
+        auth.signOut()
+        assertFalse(auth.hasFullAccess)
     }
 
     @Test
