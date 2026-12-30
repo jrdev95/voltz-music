@@ -34,8 +34,8 @@ class NavigatorTest {
     fun albumFromThePlayerOpensInTheDeviceTab() {
         val navigator = Navigator(Tab.HOME)
         navigator.open(Screen.NowPlaying)
-        navigator.open(Screen.Queue)
-        navigator.replaceOverlay(Screen.AlbumDetail(3))
+        navigator.section = PlayerSection.QUEUE
+        navigator.leavePlayerTo(Screen.AlbumDetail(3))
         assertEquals(Tab.DEVICE, navigator.tab)
         assertEquals(Screen.AlbumDetail(3), navigator.current)
         navigator.openTab(Tab.HOME)
@@ -46,16 +46,16 @@ class NavigatorTest {
     fun playerKeepsTheScreenBehindIt() {
         val navigator = Navigator(Tab.HOME)
         navigator.open(Screen.Settings)
-        assertEquals(null, navigator.overlay)
+        assertFalse(navigator.playerOpen)
         navigator.open(Screen.NowPlaying)
-        navigator.open(Screen.Queue)
-        assertEquals(Screen.Queue, navigator.overlay)
-        assertEquals(2, navigator.overlayDepth)
+        navigator.section = PlayerSection.LYRICS
         assertEquals(Screen.Settings, navigator.base)
         assertEquals(2, navigator.baseDepth)
         navigator.back()
+        assertEquals(PlayerSection.PLAYER, navigator.section)
+        assertEquals(Screen.NowPlaying, navigator.current)
         navigator.back()
-        assertEquals(null, navigator.overlay)
+        assertFalse(navigator.playerOpen)
         assertEquals(Screen.Settings, navigator.current)
     }
 

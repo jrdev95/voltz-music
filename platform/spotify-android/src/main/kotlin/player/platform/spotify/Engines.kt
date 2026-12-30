@@ -32,6 +32,7 @@ internal class Engines(first: Soloist) : Soloist {
     }
 
     override val deviceName get() = current.deviceName
+    override val canAnswer get() = current.canAnswer
     override val isRunning get() = current.isRunning
     override fun start() = current.start()
     override fun stop() = current.stop()

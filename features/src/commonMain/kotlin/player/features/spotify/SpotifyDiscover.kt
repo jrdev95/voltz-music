@@ -103,7 +103,7 @@ internal fun RadioScreen(state: PlayerState, navigator: Navigator, browser: Spot
         if (home.topArtists.isEmpty() && home.topTracks.isEmpty()) item(key = "vazio") { EmptyMessage("Ouça um pouco no Spotify para as rádios aparecerem.") }
         item(key = "aviso") {
             DetailSentence(
-                "A rádio começa com uma música, e o Spotify segue com outras parecidas. Se ela parar na primeira, ligue a reprodução automática nas configurações do app do Spotify.",
+                "A rádio começa com uma música e segue com outras parecidas. O que vem depois aparece na fila do player.",
                 Modifier.padding(horizontal = look.margin + 2.dp, vertical = 16.dp),
             )
         }

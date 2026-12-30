@@ -28,8 +28,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import player.core.domain.Lyrics
 import player.core.domain.RepeatMode
 import player.core.domain.SpotifyCollection
+import player.core.domain.SpotifyDevice
 import player.core.domain.SpotifyException
 
 /** Login, API e player contra um Spotify de mentira, porque o de verdade exige conta Premium. */
@@ -45,6 +47,7 @@ class SoloistPlayerControllerTest {
         override var isRunning = false
         /** Como o librespot, que toca sem passar pela Web API. */
         var direct = false
+        override val canAnswer get() = direct
         override fun load(request: JSONObject): Boolean {
             if (direct) sent += "load $request"
             return direct
@@ -78,7 +81,7 @@ class SoloistPlayerControllerTest {
     private val http = OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
         val request = chain.request()
         val body = Buffer().also { request.body?.writeTo(it) }.readUtf8()
-        requests += "${request.method} ${request.url.encodedPath}" to body
+        requests += "${request.method} ${request.url.encodedPath}" to body.ifEmpty { request.url.query.orEmpty() }
         val (code, text) = when {
             request.url.host == "accounts.spotify.com" -> refreshAnswer
             request.header("Authorization") != "Bearer $accepted" -> 401 to "{}"
@@ -219,6 +222,120 @@ class SoloistPlayerControllerTest {
         await("fila") { player.state.value.queue.entries.map { it.track.title } == listOf("Musica 2", "Três", "Quatro") }
         assertEquals(1, requests.count { it.first == "GET /v1/me/player/queue" })
         assertTrue(requests.none { it.first == "PUT /v1/me/player/play" })
+    }
+
+    @Test
+    fun librespotTellsTheNewOrderAtOnce() {
+        soloist.direct = true
+        playSecondDirectly()
+        fun order(vararg ids: String) = soloist.event("""{"type":"queue_changed","upcoming":[${ids.joinToString { """{"uid":"$it#1","item":{"uri":"spotify:track:$it"}}""" }}]}""")
+        fun shown() = player.state.value.queue.entries.drop(1).map { it.track.uri.substringAfterLast(':') }
+        main { order("3", "4", "5") }
+        await("em ordem") { shown() == listOf("3", "4", "5") }
+        val ids = main { player.state.value.queue.entries.drop(1).associate { it.track.uri to it.id } }
+        main { player.setShuffle(true) }
+        await("aleatório pedido") { "set_shuffle true" in soloist.sent }
+        main { soloist.event("""{"type":"queue_stale"}"""); order("5", "3", "4") }
+        await("fora de ordem") { shown() == listOf("5", "3", "4") }
+        // A mesma música mantém o número, para a lista mostrar que ela só mudou de lugar.
+        assertEquals(ids, main { player.state.value.queue.entries.drop(1).associate { it.track.uri to it.id } })
+        Thread.sleep(1_800)
+        assertTrue(requests.none { it.first == "GET /v1/me/player/queue" })
+    }
+
+    private fun loaded() = JSONObject(main { soloist.sent.last { it.startsWith("load ") } }.removePrefix("load "))
+
+    private fun JSONObject.uris() = getJSONArray("uris").let { list -> (0 until list.length()).map(list::getString) }
+
+    @Test
+    fun radioOfThePlayingSongKeepsThePointAndBringsOthers() {
+        soloist.direct = true
+        playSecondDirectly()
+        main { soloist.state("playing", "2", 30_000); player.setRepeat(RepeatMode.ONE); soloist.sent.clear(); player.playRadio(second) }
+        assertEquals("Musica 2", main { player.state.value.radioOf })
+        await("pergunta") { soloist.sent.any { it.startsWith("ask ") } }
+        val id = main { soloist.sent.first { it.startsWith("ask ") } }.split(' ')
+        assertEquals(listOf("radio", second.uri), id.drop(2))
+        main { soloist.event("""{"type":"answer","id":${id[1]},"value":{"uris":["spotify:track:2","spotify:track:8","spotify:track:9"]}}""") }
+        await("rádio") { soloist.sent.any { it.startsWith("load ") } }
+        assertEquals(listOf("spotify:track:2", "spotify:track:8", "spotify:track:9"), loaded().uris())
+        assertEquals(30_000, loaded().getInt("position_ms"))
+        // Repetindo uma música, a rádio nunca sairia do lugar.
+        assertEquals(RepeatMode.OFF, main { player.state.value.repeat })
+        assertTrue("set_repeat_track false" in soloist.sent)
+    }
+
+    @Test
+    fun soloistBuildsTheRadioFromTheSameArtists() {
+        main { soloist.start() }
+        answers["/v1/search"] = 200 to """{"tracks":{"items":[{"uri":"spotify:track:7","name":"Sete"},{"uri":"spotify:track:2b","name":"Musica 2"},{"uri":"spotify:track:8","name":"Oito"}]}}"""
+        main { player.playRadio(second.copy(artist = "Ana")) }
+        await("rádio") { requests.any { it.first == "PUT /v1/me/player/play" } }
+        assertEquals(listOf("spotify:track:2", "spotify:track:7", "spotify:track:8"), JSONObject(requests.last { it.first.endsWith("/play") }.second).uris())
+    }
+
+    @Test
+    fun shuffleAndRepeatChosenWithTheEngineOffHoldWhenItStarts() {
+        soloist.direct = true
+        main { player.setShuffle(true); player.setRepeat(RepeatMode.ALL) }
+        assertTrue(main { player.state.value.shuffle && player.state.value.repeat == RepeatMode.ALL })
+        assertTrue(soloist.sent.isEmpty())
+        val list = (1..40).map { second.copy(uri = "spotify:track:$it") }
+        main { player.play(list, 4, player.state.value.shuffle) }
+        await("pedido de tocar") { soloist.sent.any { it.startsWith("load ") } }
+        val before = main { soloist.sent.takeWhile { !it.startsWith("load ") } }
+        assertTrue("$before", before.containsAll(listOf("set_shuffle true", "set_repeat_context true")))
+        // As músicas de antes da escolhida também entram no aleatório.
+        assertEquals("spotify:track:1", loaded().uris().first())
+        assertEquals("spotify:track:5", loaded().getJSONObject("offset").getString("uri"))
+        // O motor que esqueceu a escolha ao começar a ouve de novo.
+        main { soloist.sent.clear(); soloist.event("""{"type":"options_changed","options":{"shuffle":false,"repeat":"off"}}"""); soloist.state("playing", "5") }
+        await("nova escolha") { soloist.sent.containsAll(listOf("set_shuffle true", "set_repeat_context true")) }
+        main { soloist.event("""{"type":"options_changed","options":{"shuffle":true,"repeat":"context"}}""") }
+        assertTrue(main { player.state.value.shuffle && player.state.value.repeat == RepeatMode.ALL })
+    }
+
+    @Test
+    fun anotherDeviceTakesOverAndObeysTheButtons() {
+        soloist.direct = true
+        playSecondDirectly()
+        main { soloist.state("playing", "2") }
+        answers["/v1/me/player"] = 200 to """{"device":{"id":"tv","name":"Sala","type":"TV"},"is_playing":true,"shuffle_state":true,"repeat_state":"track","progress_ms":5000,"item":{"uri":"spotify:track:2","name":"Musica 2"}}"""
+        runBlocking(Dispatchers.Main) { player.moveTo(SpotifyDevice("tv", "Sala", SpotifyDevice.Kind.TV, false)) }
+        assertEquals("Sala", main { player.state.value.remoteDevice })
+        assertTrue(main { player.state.value.isPlaying && player.state.value.shuffle && player.state.value.repeat == RepeatMode.ONE })
+        // O motor daqui para, e isso não muda o que a tela mostra.
+        main { soloist.state("paused", "2"); soloist.sent.clear(); player.next(); player.setRepeat(RepeatMode.OFF) }
+        assertTrue(main { player.state.value.isPlaying })
+        await("botões") { requests.any { it.first == "POST /v1/me/player/next" && it.second == "device_id=tv" } && requests.any { it.first == "PUT /v1/me/player/repeat" && "state=off" in it.second } }
+        assertTrue(soloist.sent.isEmpty())
+        // De volta para cá, uma resposta atrasada sobre a TV não pode levar o som de novo.
+        val late = scope.launch { player.refreshRemote() }
+        runBlocking(Dispatchers.Main) { player.moveTo(SpotifyDevice("", "Teste", SpotifyDevice.Kind.PHONE, false)); late.join() }
+        assertNull(main { player.state.value.remoteDevice })
+        assertTrue(requests.any { it.first == "PUT /v1/me/player" && "certo" in it.second })
+        runBlocking(Dispatchers.Main) { player.moveTo(SpotifyDevice("tv", "Sala", SpotifyDevice.Kind.TV, false)) }
+        answers["/v1/me/player"] = 200 to """{"device":{"id":"certo","name":"Teste"},"is_playing":true}"""
+        runBlocking(Dispatchers.Main) { player.refreshRemote() }
+        assertNull(main { player.state.value.remoteDevice })
+    }
+
+    @Test
+    fun lyricsMayBeMissingOrFail() {
+        soloist.direct = true
+        fun asked(answer: String): Result<Lyrics?> {
+            main { soloist.sent.clear() }
+            var result: Result<Lyrics?>? = null
+            main { scope.launch { result = runCatching { player.lyrics(second) } } }
+            await("pergunta") { soloist.sent.any { it.startsWith("ask ") } }
+            val id = main { soloist.sent.first { it.startsWith("ask ") } }.split(' ')[1]
+            main { soloist.event("""{"type":"answer","id":$id,$answer}""") }
+            await("resposta") { result != null }
+            return result!!
+        }
+        assertEquals("Oi", asked(""""value":{"lyrics":{"syncType":"LINE_SYNCED","lines":[{"startTimeMs":"10","words":"Oi"}]}}""").getOrThrow()!!.lines.single().text)
+        assertNull(asked(""""value":null""").getOrThrow())
+        assertTrue(asked(""""failed":true""").exceptionOrNull() is SpotifyException)
     }
 
     @Test

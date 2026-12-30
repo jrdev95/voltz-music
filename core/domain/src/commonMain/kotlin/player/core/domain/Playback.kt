@@ -39,6 +39,10 @@ data class PlayerState(
     val repeat: RepeatMode = RepeatMode.OFF,
     val error: String? = null,
     val source: PlaybackSource = PlaybackSource.LOCAL,
+    /** A fila é a rádio da música com este nome. */
+    val radioOf: String? = null,
+    /** O outro aparelho em que o Spotify está tocando. Nulo quando o som sai deste. */
+    val remoteDevice: String? = null,
 ) {
     /** O Spotify não deixa tirar nem reordenar músicas da fila. */
     val canEditQueue: Boolean get() = source == PlaybackSource.LOCAL

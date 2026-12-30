@@ -16,8 +16,10 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
+import player.core.domain.SpotifyAbout
 import player.core.domain.SpotifyCatalog
 import player.core.domain.SpotifyCollection
+import player.core.domain.SpotifyDevice
 import player.core.domain.SpotifyException
 import player.core.domain.SpotifyHome
 import player.core.domain.SpotifyNews
@@ -142,6 +144,52 @@ internal class SpotifyApi(private val http: OkHttpClient, private val auth: Spot
         call("PUT", "me/player/play", listOf("device_id" to deviceId), request)
     }
 
+    override suspend fun devices(): List<SpotifyDevice> = get("me/player/devices").optJSONArray("devices").objects().mapNotNull { it.toDevice() }
+
+    /** O que a conta está tocando e onde. Nulo quando nada. */
+    suspend fun playing(): JSONObject? = call("GET", "me/player", listOf("additional_types" to "track,episode")).ifBlank { null }?.let { parse { JSONObject(it) } }
+
+    suspend fun transfer(deviceId: String, play: Boolean) {
+        call("PUT", "me/player", body = JSONObject().put("device_ids", JSONArray(listOf(deviceId))).put("play", play))
+    }
+
+    /** Comanda um aparelho distante. [path] é a ação, como "pause". */
+    suspend fun command(method: String, path: String, deviceId: String, vararg query: Pair<String, String>) {
+        call(method, "me/player/$path", listOf("device_id" to deviceId) + query)
+    }
+
+    override suspend fun about(track: Track): SpotifyAbout {
+        val album = get("tracks/${track.uri.substringAfterLast(':')}").optJSONObject("album")
+        // Gravadora e direitos só vêm com o álbum inteiro. Sem eles, o resto ainda serve.
+        val whole = album?.text("id")?.let { id -> try { get("albums/$id") } catch (_: SpotifyException) { null } }
+        return SpotifyAbout(
+            album = album?.text("name") ?: track.album,
+            released = album?.text("release_date")?.split('-')?.reversed()?.joinToString("/"),
+            label = whole?.text("label"),
+            copyright = whole?.optJSONArray("copyrights").objects().firstNotNullOfOrNull { it.text("text") },
+        )
+    }
+
+    override suspend fun similar(track: Track): List<Track> = coroutineScope {
+        val artists = track.artist.orEmpty().split(", ").filter { it.isNotBlank() }.take(3)
+        val pages = if (artists.size > 1) listOf(0, 10) else listOf(0, 10, 20)
+        val found = artists.map { artist ->
+            pages.map { offset ->
+                async {
+                    try {
+                        get("search", "q" to "artist:\"${artist.replace("\"", "")}\"", "type" to "track", "limit" to "10", "offset" to "$offset")
+                            .optJSONObject("tracks")?.optJSONArray("items").objects().mapNotNull { it.toTrack() }
+                    } catch (_: SpotifyException) {
+                        emptyList()
+                    }
+                }
+            }.awaitAll().flatten()
+        }
+        // Os artistas se alternam, sem versões repetidas da mesma música.
+        found.flatMap { list -> list.withIndex().toList() }.sortedBy { it.index }.map { it.value }
+            .distinctBy { it.title.lowercase() }.filter { it.title.lowercase() != track.title.lowercase() }
+    }
+
     /** As próximas, já com nome e capa. O Spotify repete a última quando a lista acaba. */
     suspend fun queue(): List<Track> = get("me/player/queue").optJSONArray("queue").objects().mapNotNull { it.toTrack() }
 
@@ -160,7 +208,7 @@ internal class SpotifyApi(private val http: OkHttpClient, private val auth: Spot
             .apply { query.forEach { (name, value) -> addQueryParameter(name, value) } }.build()
         val content = when {
             body != null -> body.toString().toRequestBody(JSON)
-            method == "PUT" -> ByteArray(0).toRequestBody(null)
+            method == "PUT" || method == "POST" -> ByteArray(0).toRequestBody(null)
             else -> null
         }
         var token = auth.token()

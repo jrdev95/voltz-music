@@ -40,7 +40,10 @@ internal data class SoloistPlayback(
             quality = event.optJSONObject("audio_quality")?.let(::describeQuality) ?: quality,
         ).withOptions(event.optJSONObject("options")).withPosition(event.optJSONObject("position"))
         "position_sync" -> withPosition(event.optJSONObject("position"))
-        "track_changed" -> copy(track = event.optJSONObject("item")?.entity())
+        "track_changed" -> copy(
+            track = event.optJSONObject("item")?.entity(),
+            quality = event.optJSONObject("audio_quality")?.let(::describeQuality) ?: quality,
+        )
         "playback_changed" -> copy(status = event.text("status") ?: status)
         "context_changed" -> copy(contextUri = event.optJSONObject("context")?.text("uri"))
         "options_changed" -> withOptions(event.optJSONObject("options"))
@@ -73,7 +76,12 @@ internal data class SoloistPlayback(
         val tier = quality.text("tier")?.takeIf { it != "unknown" } ?: return null
         val name = mapOf("low" to "Baixa", "normal" to "Normal", "high" to "Alta", "very_high" to "Muito alta", "lossless" to "Sem perdas")[tier] ?: tier
         val bits = quality.optInt("source_bit_depth")
-        return if (bits > 0) "$name, $bits bits" else name
+        val kbps = quality.optInt("kbps")
+        return when {
+            bits > 0 -> "$name, $bits bits"
+            kbps > 0 -> "$name, ${quality.text("codec")} de $kbps kbps"
+            else -> name
+        }
     }
 }
 

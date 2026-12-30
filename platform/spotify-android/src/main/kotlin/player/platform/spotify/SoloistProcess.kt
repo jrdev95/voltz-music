@@ -32,6 +32,9 @@ internal interface Soloist {
 
     /** Toca um pedido no formato da Web API, sem passar por ela. Falso se este motor depende dela para isso. */
     fun load(request: JSONObject): Boolean = false
+
+    /** Responde ao pedido "ask", com a rádio, a letra e os créditos de uma música. */
+    val canAnswer: Boolean get() = false
 }
 
 /** O player oficial do Spotify para Linux, rodando sem alteração como um processo do app. Ver docs/arquitetura.md. */

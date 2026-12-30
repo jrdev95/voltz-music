@@ -23,6 +23,7 @@ internal class LibrespotProcess(
     private val program = File(context.applicationInfo.nativeLibraryDir, "liblibrespot.so")
     override val deviceName = "VoltzMusic (${Build.MODEL})"
     override var listener: Soloist.Listener? = null
+    override val canAnswer get() = true
 
     private var run: Run? = null
 

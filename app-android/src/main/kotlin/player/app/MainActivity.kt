@@ -29,6 +29,7 @@ import org.koin.android.ext.android.inject
 import player.core.domain.LibraryRepository
 import player.designsystem.Appearance
 import player.features.AppearanceHost
+import player.features.EqualizerHost
 import player.features.LibraryAccess
 import player.features.PlayerApp
 import player.features.PlayerServices
@@ -96,7 +97,7 @@ class MainActivity : ComponentActivity() {
                 pairSpotify = {
                     if (Build.VERSION.SDK_INT >= 37) localNetwork.launch(Manifest.permission.ACCESS_LOCAL_NETWORK) else spotify.startPairing()
                 },
-                diagnostics = { Diagnostics(controller.engine, spotify, it) },
+                diagnostics = { Diagnostics(controller.engine, services.equalizer, spotify, it) },
             )
         }
     }
@@ -145,8 +146,8 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun Diagnostics(engine: AudioEngine, spotify: Spotify, modifier: Modifier) {
-    var equalizer by remember { mutableStateOf(engine.equalizerSettings) }
+private fun Diagnostics(engine: AudioEngine, saved: EqualizerHost, spotify: Spotify, modifier: Modifier) {
+    var equalizer by remember { mutableStateOf(saved.settings) }
     var snapshot by remember { mutableStateOf(engine.snapshot()) }
     var sound by remember { mutableStateOf(spotify.soundReport()) }
     LaunchedEffect(engine) {
@@ -163,7 +164,7 @@ private fun Diagnostics(engine: AudioEngine, spotify: Spotify, modifier: Modifie
         equalizer = equalizer,
         changeEqualizer = {
             equalizer = it
-            engine.equalizerSettings = it
+            saved.settings = it
         },
         readings = snapshot.toReadings(equalizer.enabled) + sound.toReadings(),
         resetMeter = engine::resetScreenOffMeter,

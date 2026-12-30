@@ -180,6 +180,8 @@ class Spotify(private val context: Context, private val scope: CoroutineScope, k
     /** Desliga o motor. Chamado quando o app fecha sem música. */
     fun release() = controller.release()
 
+    fun quality(): String? = controller.quality
+
     fun soundReport() = SoundReport(
         soloist.audio.description, controller.quality, soloist.audio.playedSeconds, soloist.audio.underruns, soloist.audio.pacePercent, log,
     )

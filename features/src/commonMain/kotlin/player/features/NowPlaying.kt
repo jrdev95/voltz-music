@@ -1,51 +1,56 @@
 package player.features
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -53,19 +58,23 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -75,43 +84,54 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import player.core.domain.AudioFormat
+import kotlinx.coroutines.withContext
 import player.core.domain.PlayerController
 import player.core.domain.PlayerState
 import player.core.domain.RepeatMode
+import player.core.domain.SpotifyState
 import player.core.domain.Track
 import player.designsystem.AppTheme
-import player.designsystem.BarButton
-import player.designsystem.CookieShape
 import player.designsystem.DetailText
+import player.designsystem.NavItem
 import player.designsystem.PlayerIcons
+import player.designsystem.SectionBar
 import player.designsystem.SeekBar
-import player.designsystem.glassShadow
+import player.designsystem.SmallButton
+import player.designsystem.TransportButton
+import player.designsystem.film
 import player.designsystem.look
-import player.designsystem.stillGlass
-import player.features.spotify.rememberSpotifyLink
+import player.designsystem.playerSurface
+import player.designsystem.soften
 
-/** O que as três versões da tela mostram, já resolvido. */
-private class NowPlaying(
-    val track: Track,
-    val state: PlayerState,
-    val actions: TrackActions,
-    val favorite: Boolean?,
-    val quality: AudioFormat?,
-    val position: State<Long>,
-    val openSpotify: () -> Unit,
-) {
+/** O que as partes do player mostram, já resolvido. */
+internal class NowPlaying(val track: Track, val state: PlayerState, val account: SpotifyState, val actions: TrackActions, val position: State<Long>) {
     val player: PlayerController get() = actions.player
-    val startRadio = { actions.services.spotifyPlayer.playRadio(track) }
+    val navigator get() = actions.navigator
     val artist get() = track.artist ?: UNKNOWN_ARTIST
+    val device get() = state.remoteDevice ?: account.deviceName
+
+    /** Começa a rádio e já mostra o que vem nela. */
+    fun startRadio() {
+        if (!account.canPlay) return openSoundSetup()
+        actions.services.spotifyPlayer.playRadio(track)
+        navigator.section = PlayerSection.QUEUE
+    }
+
+    fun openSoundSetup() {
+        navigator.closePlayer()
+        navigator.open(Screen.SpotifySetup)
+    }
 }
 
 @Composable
-internal fun NowPlayingScreen(state: PlayerState, actions: TrackActions) {
+internal fun NowPlayingScreen(state: PlayerState, account: SpotifyState, actions: TrackActions) {
     val track = state.current
     if (track == null) {
         Column(Modifier.statusBarsPadding()) {
@@ -120,27 +140,29 @@ internal fun NowPlayingScreen(state: PlayerState, actions: TrackActions) {
         }
         return
     }
-    val favorite by actions.services.favorite.state.collectAsState()
-    val quality by produceState<AudioFormat?>(null, track.uri) {
-        value = null
-        // O formato só é conhecido depois que o arquivo começa a ser lido.
-        if (!track.isSpotify) while (true) {
-            withFrameMillis { }
-            value = actions.services.quality()
-            delay(1_000)
-        }
-    }
-    val openLink = rememberSpotifyLink()
-    val now = NowPlaying(track, state, actions, favorite, quality, rememberPosition(state, actions.player)) { openLink(track.uri) }
+    val now = NowPlaying(track, state, account, actions, rememberPosition(state, actions.player))
+    val section = actions.navigator.section
+    val findings = remember { Findings() }
+    var choosingDevice by remember { mutableStateOf(false) }
+    val controlsTop = remember { mutableFloatStateOf(0f) }
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        if (maxWidth > maxHeight) Row(Modifier.fillMaxSize()) {
-            Box(Modifier.weight(1f).fillMaxHeight().then(LocalSheetDrag.current)) { CoverArea(now, wide = true) }
-            Column(Modifier.weight(1f).fillMaxHeight().statusBarsPadding().navigationBarsPadding().verticalScroll(rememberScrollState()), Arrangement.Center) { Controls(now) }
+        val wide = maxWidth > maxHeight
+        CoverBackground(track, section == PlayerSection.PLAYER, wide) { controlsTop.floatValue }
+        val main: @Composable (Modifier) -> Unit = { modifier ->
+            Column(modifier.fillMaxSize().statusBarsPadding()) {
+                Header(now) { choosingDevice = true }
+                SectionContent(now, findings, Modifier.weight(1f).fillMaxWidth())
+            }
+        }
+        if (wide) Row(Modifier.fillMaxSize()) {
+            main(Modifier.weight(1f))
+            Column(Modifier.weight(1f).fillMaxHeight().statusBarsPadding().navigationBarsPadding().verticalScroll(rememberScrollState()), Arrangement.Center) { Controls(now, true) }
         } else Column(Modifier.fillMaxSize()) {
-            Box(Modifier.weight(1f).fillMaxWidth().then(LocalSheetDrag.current)) { CoverArea(now, wide = false) }
-            Column(Modifier.fillMaxWidth().navigationBarsPadding()) { Controls(now) }
+            main(Modifier.weight(1f))
+            Column(Modifier.fillMaxWidth().onGloballyPositioned { controlsTop.floatValue = it.positionInParent().y }.navigationBarsPadding()) { Controls(now, section == PlayerSection.PLAYER) }
         }
     }
+    if (choosingDevice) DeviceSheet(now) { choosingDevice = false }
 }
 
 /** A posição, relida quatro vezes por segundo enquanto a tela estiver acesa. */
@@ -158,346 +180,225 @@ internal fun rememberPosition(state: PlayerState, player: PlayerController): Sta
     return position
 }
 
+/**
+ * A capa de ponta a ponta, que se dissolve nas próprias cores. Nas outras seções restam só as cores.
+ * [controlsTop] é onde os controles começam, em pontos da tela.
+ */
 @Composable
-private fun CoverArea(now: NowPlaying, wide: Boolean) {
+private fun CoverBackground(track: Track, showCover: Boolean, wide: Boolean, controlsTop: () -> Float) {
     val look = look
-    val spotify = now.track.isSpotify
-    // A capa de ponta a ponta se dissolve no fundo. As do Spotify não podem ser cortadas nem cobertas.
-    val immersive = look.theme == AppTheme.HYPER && !spotify
-    if (immersive) Crossfade(now.track.cover(), animationSpec = tween(450)) { cover ->
-        Artwork(
-            cover,
-            Modifier.fillMaxSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
-                // Sem as últimas linhas, ou sobra um fio da capa na emenda.
-                clipRect(bottom = size.height - 3) { this@drawWithContent.drawContent() }
-                drawRect(Brush.verticalGradient(0f to Color(0x59000000), 0.24f to Color.Transparent))
-                drawRect(
-                    Brush.verticalGradient(0.62f to Color.Black, 0.77f to Color(0xCC000000), 0.91f to Color(0x44000000), 0.99f to Color.Transparent),
-                    blendMode = BlendMode.DstIn,
-                )
-            },
-            CoverSize.PLAYER, RectangleShape,
-        )
-    }
-    Column(Modifier.fillMaxSize().statusBarsPadding()) {
-        Header(now, if (immersive) Color.White else look.colors.text)
-        if (!immersive) Box(
-            Modifier.weight(1f).fillMaxWidth().padding(horizontal = if (spotify) 14.dp else if (look.theme == AppTheme.HYPER) 30.dp else 24.dp, vertical = if (wide) 16.dp else 4.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            val cookie = look.theme == AppTheme.MATERIAL && !spotify
-            Box(Modifier.aspectRatio(1f)) {
-                Crossfade(now.track.cover(), animationSpec = tween(450)) { cover ->
-                    Artwork(cover, Modifier.fillMaxSize().padding(if (cookie) 4.dp else 0.dp), CoverSize.PLAYER, if (cookie) CookieShape(12, 0.024f) else coverShape(CoverSize.PLAYER, spotify))
+    val shown by animateFloatAsState(if (showCover) 1f else 0f, tween(if (look.lite) 150 else 380))
+    Crossfade(track.cover(), animationSpec = tween(450)) { cover ->
+        val image = rememberArtwork(cover, large = true)
+        val soft by produceState<ImageBitmap?>(null, image, look.theme) {
+            // Só o HyperOS colore a tela inteira: o Nothing é liso e o Material já tira o tema da capa.
+            value = if (image == null || look.theme != AppTheme.HYPER) null else withContext(Dispatchers.Default) { soften(image) }
+        }
+        val veil = look.colors.background
+        Canvas(Modifier.fillMaxSize()) {
+            val colors = soft ?: return@Canvas
+            val end = if (wide) size.height else coverEnd(controlsTop())
+            val (from, part) = fillPart(colors, Size(size.width, end))
+            drawImage(colors, from, part, dstSize = IntSize(size.width.toInt(), end.toInt() + 1), filterQuality = FilterQuality.Medium)
+            // Abaixo da capa, as cores da borda escorrem até o fim da tela.
+            drawImage(colors, IntOffset(from.x, colors.height - 1), IntSize(part.width, 1), IntOffset(0, end.toInt()), IntSize(size.width.toInt(), (size.height - end).toInt() + 1), filterQuality = FilterQuality.Medium)
+            val top = end / size.height
+            val strong = if (look.dark) 0.86f else 0.8f
+            drawRect(Brush.verticalGradient(0f to veil.copy(alpha = 0.3f), top * 0.8f to veil.copy(alpha = 0.3f), (top + 0.2f).coerceAtMost(0.95f) to veil.copy(alpha = 0.7f), 1f to veil.copy(alpha = strong)))
+            drawRect(veil, alpha = 0.58f * (1 - shown))
+        }
+        if (shown > 0f) Box(Modifier.fillMaxSize().graphicsLayer { alpha = shown }) {
+            Canvas(Modifier.fillMaxSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }) {
+                val space = if (wide) Size(size.width / 2, size.height) else Size(size.width, coverEnd(controlsTop()))
+                if (image == null) drawRect(look.colors.cardHigh, size = space) else {
+                    val (from, part) = fillPart(image, space)
+                    // Acaba antes da máscara, que na última linha deixaria um risco.
+                    drawImage(image, from, part, dstSize = IntSize(space.width.toInt(), space.height.toInt() - 3), filterQuality = FilterQuality.Medium)
                 }
-                if (cookie) now.quality?.let { Sticker(it) }
+                drawRect(Brush.verticalGradient(0f to Color(0x73000000), 1f to Color.Transparent, endY = 150.dp.toPx()), size = Size(space.width, 150.dp.toPx()))
+                drawRect(
+                    Brush.verticalGradient(0.7f to Color.Black, 0.8f to Color(0xC8000000), 0.9f to Color(0x50000000), 0.985f to Color.Transparent, endY = space.height),
+                    size = Size(space.width, space.height + 2), blendMode = BlendMode.DstIn,
+                )
             }
+            if (image == null) Icon(PlayerIcons.Note, null, Modifier.align(BiasAlignment(if (wide) -0.6f else 0f, -0.45f)).size(120.dp), look.colors.muted)
+        }
+    }
+}
+
+/** A capa passa um pouco por trás do nome da música. */
+private fun DrawScope.coverEnd(controlsTop: Float) = (controlsTop + 48.dp.toPx()).coerceIn(size.width * 0.5f, size.height)
+
+/** O pedaço da imagem que enche [space] sem esticar. */
+private fun fillPart(image: ImageBitmap, space: Size): Pair<IntOffset, IntSize> {
+    val scale = maxOf(space.width / image.width, space.height / image.height)
+    val wide = (space.width / scale).toInt().coerceIn(1, image.width)
+    val tall = (space.height / scale).toInt().coerceIn(1, image.height)
+    return IntOffset((image.width - wide) / 2, (image.height - tall) / 2) to IntSize(wide, tall)
+}
+
+@Composable
+private fun Header(now: NowPlaying, chooseDevice: () -> Unit) {
+    val look = look
+    val onCover = now.navigator.section == PlayerSection.PLAYER
+    val tint = if (onCover) Color.White else look.colors.text
+    val fill = if (onCover) Color(0x4D1A1A1A) else look.film
+    val shade = if (onCover) Shadow(Color(0x99000000), Offset(0f, 1f), 8f) else null
+    Row(
+        Modifier.fillMaxWidth().then(LocalSheetDrag.current).padding(horizontal = MARGIN - 3.dp, vertical = 6.dp),
+        Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
+    ) {
+        SmallButton(PlayerIcons.Collapse, "Minimizar o player", now.navigator::closePlayer, fill = fill, tint = tint, size = 44.dp, iconSize = 28.dp)
+        Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+            if (onCover) Text(
+                "Reproduzindo em ${now.device}", color = tint, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                style = look.type.item.copy(fontSize = 15.sp, lineHeight = 19.sp, shadow = shade),
+            ) else {
+                Text(now.track.title, Modifier.semantics { heading() }, style = look.type.item, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                DetailText(now.artist)
+            }
+        }
+        val away = now.state.remoteDevice != null
+        SmallButton(PlayerIcons.Devices, "Escolher onde tocar", chooseDevice, fill = fill, tint = if (away) ELSEWHERE else tint, size = 44.dp, iconSize = 24.dp)
+    }
+}
+
+@Composable
+private fun SectionContent(now: NowPlaying, findings: Findings, modifier: Modifier) {
+    val lite = look.lite
+    AnimatedContent(
+        now.navigator.section, modifier,
+        transitionSpec = {
+            val way = if (targetState > initialState) 1 else -1
+            val enter = fadeIn(tween(240, 70)) + if (lite) EnterTransition.None else slideInHorizontally(tween(380, easing = EASE_OUT)) { way * it / 10 }
+            enter togetherWith fadeOut(tween(100)) using null
+        },
+    ) { section ->
+        when (section) {
+            // A capa é desenhada por trás de tudo. Aqui fica só o lugar para arrastar o player.
+            PlayerSection.PLAYER -> Box(Modifier.fillMaxSize().then(LocalSheetDrag.current))
+            PlayerSection.LYRICS -> LyricsSection(now, findings)
+            PlayerSection.QUEUE -> QueueSection(now)
+            PlayerSection.EQUALIZER -> EqualizerSection(now)
+            PlayerSection.CREDITS -> CreditsSection(now, findings)
         }
     }
 }
 
 @Composable
-private fun BoxScope.Sticker(quality: AudioFormat) {
-    val (codec, detail) = quality.summary.split(' ', limit = 2).let { it[0] to it.getOrNull(1) }
-    Column(
-        Modifier.align(Alignment.BottomEnd).offset(10.dp, 2.dp).size(98.dp).rotate(-8f).background(look.colors.third, CookieShape(8, 0.05f)),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Text(codec, color = look.colors.onThird, style = look.type.item.copy(fontWeight = FontWeight.Bold))
-        if (detail != null) Text(detail, color = look.colors.onThird, style = look.type.item.copy(fontSize = if (detail.length > 6) 13.sp else 16.sp))
-    }
+private fun Controls(now: NowPlaying, showInfo: Boolean) = Column(Modifier.padding(horizontal = MARGIN), horizontalAlignment = Alignment.CenterHorizontally) {
+    AnimatedVisibility(showInfo, enter = expandVertically(tween(300, easing = EASE)) + fadeIn(tween(200, 80)), exit = shrinkVertically(tween(300, easing = EASE)) + fadeOut(tween(100))) { Info(now) }
+    Seek(now, Modifier.padding(top = 16.dp))
+    Times(now)
+    Transport(now, Modifier.padding(top = 14.dp))
+    val sections = listOf(
+        NavItem("Player", PlayerIcons.Disc, PlayerIcons.Disc), NavItem("Letra", PlayerIcons.Lyrics, PlayerIcons.Lyrics), NavItem("Fila", PlayerIcons.Queue, PlayerIcons.Queue),
+        NavItem("Equalizador", PlayerIcons.Equalizer, PlayerIcons.Equalizer), NavItem("Créditos", PlayerIcons.Info, PlayerIcons.Info),
+    )
+    SectionBar(sections, now.navigator.section.ordinal, { now.navigator.section = PlayerSection.entries[it] }, Modifier.padding(top = 22.dp, bottom = 14.dp).widthIn(max = 310.dp).fillMaxWidth())
 }
 
+/** Nome e artista, com o que se faz com a música. */
 @Composable
-private fun Header(now: NowPlaying, tint: Color) {
-    val navigator = now.actions.navigator
-    val material = look.theme == AppTheme.MATERIAL
-    Row(Modifier.fillMaxWidth().padding(horizontal = if (material) 24.dp else 14.dp, vertical = 6.dp), Arrangement.SpaceBetween) {
-        if (material) BarButton(PlayerIcons.Collapse, "Fechar o player", navigator::back)
-        else IconButton(onClick = navigator::back) { Icon(PlayerIcons.Collapse, "Fechar o player", Modifier.size(30.dp), tint) }
-        MoreMenu(
-            "Opções de ${now.track.title}",
-            if (now.track.isSpotify) listOf(MenuOption("Começar uma rádio", now.startRadio), MenuOption("Abrir no Spotify", now.openSpotify))
-            else listOf(MenuOption("Adicionar à playlist") { now.actions.addToPlaylist(listOf(now.track)) }) + goTo(now.track, navigator),
-            tint = tint,
-            contained = material,
+private fun Info(now: NowPlaying) {
+    val look = look
+    Row(
+        Modifier.fillMaxWidth().playerSurface(RoundedCornerShape(if (look.theme == AppTheme.NOTHING) 16.dp else 36.dp)).heightIn(min = 70.dp).padding(start = 22.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(
+                now.track.title, Modifier.semantics { heading() }.basicMarquee(iterations = if (look.lite) 0 else 2, repeatDelayMillis = 3_000, initialDelayMillis = 2_500),
+                style = look.type.item.copy(fontSize = 20.sp, lineHeight = 25.sp, fontWeight = FontWeight.Bold), maxLines = 1,
+            )
+            DetailText(now.artist, Modifier.padding(top = 1.dp))
+        }
+        // As peças pequenas se destacam da pílula em que estão.
+        val fill = if (look.theme == AppTheme.MATERIAL) look.colors.cardHigh else look.film
+        SmallButton(PlayerIcons.Share, "Compartilhar", { now.actions.services.share(now.track) }, fill = fill, size = 40.dp)
+        if (now.track.isSpotify) {
+            val on = now.state.radioOf != null
+            SmallButton(PlayerIcons.Radio, "Começar a rádio desta música", now::startRadio, Modifier.semantics { if (on) stateDescription = "Tocando uma rádio" }, fill, if (on) look.colors.accent else look.colors.text, 40.dp)
+        } else SmallButton(PlayerIcons.AddToPlaylist, "Adicionar à playlist", { now.actions.addToPlaylist(listOf(now.track)) }, fill = fill, size = 40.dp)
+        val favorite by now.actions.services.favorite.state.collectAsState()
+        // Nulo enquanto não se sabe, para não mostrar o coração errado.
+        if (favorite != null) SmallButton(
+            if (favorite == true) PlayerIcons.Favorite else PlayerIcons.FavoriteOutline, if (favorite == true) "Tirar das favoritas" else "Favoritar",
+            now.actions.services.favorite::toggle, fill = fill, tint = if (favorite == true && look.theme != AppTheme.HYPER) look.colors.accent else look.colors.text, size = 40.dp,
         )
     }
 }
 
 @Composable
-private fun Controls(now: NowPlaying) = when (look.theme) {
-    AppTheme.HYPER -> HyperControls(now)
-    AppTheme.NOTHING -> NothingControls(now)
-    AppTheme.MATERIAL -> MaterialControls(now)
+private fun Transport(now: NowPlaying, modifier: Modifier) = Row(modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+    val material = look.theme == AppTheme.MATERIAL
+    val state = now.state
+    ModeButton(PlayerIcons.Shuffle, "Aleatório", if (state.shuffle) "Ligado" else "Desligado", state.shuffle) { now.player.setShuffle(!state.shuffle) }
+    Row(horizontalArrangement = Arrangement.spacedBy(if (material) 6.dp else 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        val side = if (material) 66.dp else 62.dp
+        TransportButton(false, now.player::previous, side, if (material) 76.dp else side) { Icon(PlayerIcons.Previous, "Anterior", Modifier.size(34.dp), it) }
+        TransportButton(true, now.player::togglePlayback, if (material) 96.dp else 78.dp, if (material) 76.dp else 78.dp, if (material && state.isPlaying) 26.dp else 39.dp) { PlayPauseIcon(state, 42.dp, it) }
+        TransportButton(false, now.player::next, side, if (material) 76.dp else side) { Icon(PlayerIcons.Next, "Próxima", Modifier.size(34.dp), it) }
+    }
+    ModeButton(
+        if (state.repeat == RepeatMode.ONE) PlayerIcons.RepeatOne else PlayerIcons.Repeat, "Repetir",
+        when (state.repeat) { RepeatMode.OFF -> "Desligado"; RepeatMode.ALL -> "Toda a fila"; RepeatMode.ONE -> "Só esta música" }, state.repeat != RepeatMode.OFF,
+    ) {
+        now.player.setRepeat(when (state.repeat) { RepeatMode.OFF -> RepeatMode.ALL; RepeatMode.ALL -> RepeatMode.ONE; RepeatMode.ONE -> RepeatMode.OFF })
+    }
 }
 
-// ---------- HyperOS ----------
-
+/** Só a cor do ícone não bastaria para saber que está ligado. */
 @Composable
-private fun HyperControls(now: NowPlaying) {
+private fun ModeButton(icon: ImageVector, name: String, status: String, on: Boolean, onClick: () -> Unit) {
     val look = look
-    Column(Modifier.padding(horizontal = 30.dp)) {
-        Row(Modifier.fillMaxWidth().padding(top = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Title(now.track.title, big = 36, medium = 28, small = 23)
-                Text(now.artist, Modifier.padding(top = 2.dp), look.colors.muted, style = look.type.body.copy(fontSize = 18.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            FavoriteButton(now) { IconButton(it) { FavoriteIcon(now, look.colors.text, 30.dp) } }
-        }
-        Seek(now, Modifier.padding(top = 18.dp))
-        Times(now) {
-            if (now.track.isSpotify) SpotifyLink(now) else now.quality?.let { DetailText(it.summary) }
-        }
-        Row(Modifier.fillMaxWidth().padding(top = 8.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-            ShuffleButton(now)
-            GlassButton(PlayerIcons.Previous, "Anterior", 66.dp, 34.dp, onClick = now.player::previous)
-            GlassButton(playIcon(now.state), playName(now.state), 98.dp, 48.dp, strong = true, now.player::togglePlayback)
-            GlassButton(PlayerIcons.Next, "Próxima", 66.dp, 34.dp, onClick = now.player::next)
-            RepeatButton(now)
-        }
-        Row(
-            Modifier.fillMaxWidth().padding(top = 30.dp, bottom = 24.dp).glassShadow(34.dp, look).stillGlass(RoundedCornerShape(34.dp), look).height(68.dp).padding(horizontal = 20.dp),
-            Arrangement.SpaceEvenly, Alignment.CenterVertically,
-        ) {
-            if (!now.track.isSpotify) {
-                IconButton(onClick = { now.actions.navigator.open(Screen.Diagnostics) }) { Icon(PlayerIcons.Equalizer, "Equalizador", Modifier.size(25.dp)) }
-                IconButton(onClick = { now.actions.addToPlaylist(listOf(now.track)) }) { Icon(PlayerIcons.AddToPlaylist, "Adicionar à playlist", Modifier.size(25.dp)) }
-            }
-            else IconButton(onClick = now.startRadio) { Icon(PlayerIcons.Radio, "Começar uma rádio", Modifier.size(25.dp)) }
-            IconButton(onClick = { now.actions.navigator.open(Screen.Queue) }) { Icon(PlayerIcons.Queue, "Fila", Modifier.size(25.dp)) }
-        }
+    val (fill, tint) = when {
+        !on -> Color.Transparent to look.colors.muted
+        look.theme == AppTheme.HYPER -> look.colors.text to look.colors.background
+        look.theme == AppTheme.NOTHING -> look.colors.solid to look.colors.onSolid
+        else -> look.colors.third to look.colors.onThird
     }
-}
-
-@Composable
-private fun GlassButton(icon: ImageVector, name: String, size: Dp, iconSize: Dp, strong: Boolean = false, onClick: () -> Unit) {
-    val press = remember { MutableInteractionSource() }
-    val pressed by press.collectIsPressedAsState()
-    val shown by animateDpAsState(if (pressed) size * 0.93f else size, spring(0.8f, 600f))
-    Box(Modifier.size(size), contentAlignment = Alignment.Center) {
-        Box(
-            Modifier.size(shown).glassShadow(size / 2, look).stillGlass(CircleShape, look, strong).clickable(press, ripple(), role = Role.Button, onClick = onClick),
-            contentAlignment = Alignment.Center,
-        ) { MorphIcon(icon, name, Modifier.size(iconSize), look.colors.text) }
-    }
-}
-
-// ---------- Nothing ----------
-
-@Composable
-private fun NothingControls(now: NowPlaying) {
-    val look = look
-    Column(Modifier.padding(horizontal = 24.dp)) {
-        Row(Modifier.fillMaxWidth().padding(top = 14.dp), Arrangement.SpaceBetween, Alignment.Bottom) {
-            val shown = clock(now.position.value)
-            Text(shown, Modifier.offset((-4).dp), style = look.type.dots.copy(fontSize = if (shown.length > 5) 52.sp else 74.sp, lineHeight = 74.sp), maxLines = 1, softWrap = false)
-            Column(Modifier.padding(bottom = 8.dp), horizontalAlignment = Alignment.End) {
-                val lines = if (now.track.isSpotify) listOf("Spotify") else now.quality?.let { format ->
-                    listOfNotNull(format.codec, format.bitsPerSample?.let { "$it bits" }, format.sampleRateHz?.let { AudioFormat("", it).summary.trim() })
-                }.orEmpty()
-                lines.forEach { DetailText(it) }
-                DetailText(clock(now.track.durationMs), color = look.colors.text)
-            }
-        }
-        Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(now.track.title, Modifier.semantics { heading() }, style = look.type.item.copy(fontSize = 24.sp, lineHeight = 29.sp), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                DetailText(now.artist, Modifier.padding(top = 2.dp))
-            }
-            FavoriteButton(now) { IconButton(it) { FavoriteIcon(now, if (now.favorite == true) look.colors.accent else look.colors.text, 26.dp) } }
-        }
-        Seek(now, Modifier.padding(top = 12.dp))
-        Row(Modifier.fillMaxWidth().padding(top = 18.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-            ShuffleButton(now)
-            Outlined(PlayerIcons.Previous, "Anterior", now.player::previous)
-            Box(
-                Modifier.size(96.dp, 64.dp).clip(RoundedCornerShape(32.dp)).background(look.colors.accent).clickable(role = Role.Button, onClick = now.player::togglePlayback),
-                contentAlignment = Alignment.Center,
-            ) { PlayPauseIcon(now.state, 38.dp, look.colors.onAccent) }
-            Outlined(PlayerIcons.Next, "Próxima", now.player::next)
-            RepeatButton(now)
-        }
-        Row(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 10.dp), Arrangement.SpaceBetween) {
-            if (now.track.isSpotify) {
-                Word("Abrir no Spotify", now.openSpotify)
-                Word("Rádio", now.startRadio)
-            } else {
-                Word("Equalizador") { now.actions.navigator.open(Screen.Diagnostics) }
-                Word("Playlist") { now.actions.addToPlaylist(listOf(now.track)) }
-            }
-            Word("Fila") { now.actions.navigator.open(Screen.Queue) }
-        }
-    }
-}
-
-@Composable
-private fun Outlined(icon: ImageVector, name: String, onClick: () -> Unit) = Box(
-    Modifier.size(64.dp).clip(CircleShape).border(1.dp, look.colors.line, CircleShape).clickable(role = Role.Button, onClick = onClick),
-    contentAlignment = Alignment.Center,
-) { Icon(icon, name, Modifier.size(30.dp), tint = look.colors.text) }
-
-@Composable
-private fun Word(text: String, onClick: () -> Unit) =
-    Box(Modifier.clickable(role = Role.Button, onClick = onClick).heightIn(min = 48.dp), contentAlignment = Alignment.Center) { DetailText(text, color = look.colors.text) }
-
-// ---------- Material 3 Expressive ----------
-
-@Composable
-private fun MaterialControls(now: NowPlaying) {
-    val look = look
-    Column(Modifier.padding(horizontal = 24.dp)) {
-        Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                Title(now.track.title, big = 44, medium = 32, small = 25)
-                Text(now.artist, Modifier.padding(top = 2.dp), look.colors.muted, style = look.type.body.copy(fontSize = 18.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            FavoriteButton(now) { toggle ->
-                val on = now.favorite == true
-                Box(
-                    Modifier.size(76.dp).background(if (on) look.colors.second else look.colors.cardHigh, CookieShape(4, 0.07f)).clip(CircleShape).clickable(role = Role.Button, onClick = toggle),
-                    contentAlignment = Alignment.Center,
-                ) { FavoriteIcon(now, if (on) look.colors.onSecond else look.colors.text, 30.dp) }
-            }
-        }
-        Seek(now, Modifier.padding(top = 12.dp))
-        Times(now) { if (now.track.isSpotify) SpotifyLink(now) }
-        Row(Modifier.fillMaxWidth().padding(top = 8.dp).height(100.dp), Arrangement.spacedBy(8.dp)) {
-            Block(PlayerIcons.Previous, "Anterior", look.colors.second, look.colors.onSecond, 44.dp, 38.dp, Modifier.weight(0.9f), now.player::previous)
-            Block(playIcon(now.state), playName(now.state), look.colors.accent, look.colors.onAccent, if (now.state.isPlaying) 34.dp else 50.dp, 54.dp, Modifier.weight(1.8f), now.player::togglePlayback)
-            Block(PlayerIcons.Next, "Próxima", look.colors.second, look.colors.onSecond, 44.dp, 38.dp, Modifier.weight(0.9f), now.player::next)
-        }
-        Row(
-            Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 16.dp).background(look.colors.card, RoundedCornerShape(32.dp)).height(64.dp).padding(8.dp),
-            Arrangement.spacedBy(4.dp),
-        ) {
-            Tool(PlayerIcons.Shuffle, "Aleatório", now.state.shuffle, onOff(now.state.shuffle)) { now.player.setShuffle(!now.state.shuffle) }
-            Tool(repeatIcon(now.state), "Repetir", now.state.repeat != RepeatMode.OFF, repeatStatus(now.state)) { now.player.setRepeat(nextRepeat(now.state)) }
-            Row(
-                Modifier.weight(1.9f).fillMaxHeight().clip(CircleShape).background(look.colors.cardHigh).clickable(role = Role.Button) { now.actions.navigator.open(Screen.Queue) },
-                Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically,
-            ) {
-                Icon(PlayerIcons.Queue, null)
-                Text("Fila", style = look.type.button)
-            }
-            if (!now.track.isSpotify) {
-                Tool(PlayerIcons.AddToPlaylist, "Adicionar à playlist", false) { now.actions.addToPlaylist(listOf(now.track)) }
-                Tool(PlayerIcons.Equalizer, "Equalizador", false) { now.actions.navigator.open(Screen.Diagnostics) }
-            } else Tool(PlayerIcons.Radio, "Começar uma rádio", false, onClick = now.startRadio)
-        }
-    }
-}
-
-/** Botão grande que muda de forma ao apertar. */
-@Composable
-private fun Block(icon: ImageVector, name: String, fill: Color, tint: Color, corner: Dp, iconSize: Dp, modifier: Modifier, onClick: () -> Unit) {
-    val press = remember { MutableInteractionSource() }
-    val pressed by press.collectIsPressedAsState()
-    val round by animateDpAsState(if (pressed) 18.dp else corner, spring(0.75f, 450f))
-    val shape: Shape = RoundedCornerShape(round.coerceAtLeast(0.dp))
+    val shown by animateColorAsState(fill, tween(180))
     Box(
-        modifier.fillMaxHeight().clip(shape).background(fill).clickable(press, ripple(), role = Role.Button, onClick = onClick),
+        Modifier.size(48.dp).toggleable(on, null, ripple(bounded = false, radius = 22.dp), role = Role.Switch) { onClick() }.semantics { stateDescription = status; contentDescription = name },
         contentAlignment = Alignment.Center,
-    ) { MorphIcon(icon, name, Modifier.size(iconSize), tint) }
-}
-
-@Composable
-private fun RowScope.Tool(icon: ImageVector, name: String, on: Boolean, status: String? = null, onClick: () -> Unit) {
-    val corner by animateDpAsState(if (on) 16.dp else 24.dp, spring(0.8f, 480f))
-    Box(
-        Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(corner)).background(if (on) look.colors.third else Color.Transparent)
-            .clickable(role = Role.Button, onClick = onClick).semantics { status?.let { stateDescription = it } },
-        contentAlignment = Alignment.Center,
-    ) { Icon(icon, name, tint = if (on) look.colors.onThird else look.colors.text) }
-}
-
-// ---------- partes comuns ----------
-
-@Composable
-private fun Title(text: String, big: Int, medium: Int, small: Int) {
-    val size = if (text.length <= 13) big else if (text.length <= 26) medium else small
-    Text(
-        text, Modifier.semantics { heading() },
-        style = look.type.title.copy(fontSize = size.sp, lineHeight = 1.1.em), maxLines = 2, overflow = TextOverflow.Ellipsis,
-    )
+    ) { Box(Modifier.size(38.dp).background(shown, CircleShape), Alignment.Center) { Icon(icon, null, Modifier.size(23.dp), tint) } }
 }
 
 @Composable
 private fun Seek(now: NowPlaying, modifier: Modifier) {
     var dragging by remember(now.state.queue.current?.id) { mutableStateOf<Float?>(null) }
     val duration = now.track.durationMs.coerceAtLeast(1)
-    SeekBar(
-        value = dragging ?: (now.position.value.toFloat() / duration).coerceIn(0f, 1f),
-        onChange = { dragging = it },
-        onDone = {
-            dragging?.let { now.player.seekTo((it * duration).toLong()) }
-            dragging = null
-        },
-        playing = now.state.isPlaying,
-        seed = now.track.uri.hashCode().toLong(),
-        modifier = modifier.semantics {
-            contentDescription = "Posição na música"
-            stateDescription = "${clock(now.position.value)} de ${clock(now.track.durationMs)}"
-        },
-    )
-}
-
-@Composable
-private fun Times(now: NowPlaying, middle: @Composable () -> Unit) {
-    val style = look.type.detail.copy(fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum", fontSize = 14.sp)
-    Row(Modifier.fillMaxWidth().heightIn(min = 24.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(clock(now.position.value), Modifier.weight(1f), look.colors.muted, style = style)
-        middle()
-        Text(clock(now.track.durationMs), Modifier.weight(1f), look.colors.muted, style = style, textAlign = TextAlign.End)
+    // O espaço de toque padrão afastaria os tempos da barra.
+    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 32.dp) {
+        SeekBar(
+            value = dragging ?: (now.position.value.toFloat() / duration).coerceIn(0f, 1f),
+            onChange = { dragging = it },
+            onDone = {
+                dragging?.let { now.player.seekTo((it * duration).toLong()) }
+                dragging = null
+            },
+            playing = now.state.isPlaying,
+            seed = now.track.uri.hashCode().toLong(),
+            modifier = modifier.semantics {
+                contentDescription = "Posição na música"
+                stateDescription = "${clock(now.position.value)} de ${clock(now.track.durationMs)}"
+            },
+        )
     }
 }
 
-/** O Spotify pede que as músicas dele tenham crédito e um caminho para o app dele. */
 @Composable
-private fun SpotifyLink(now: NowPlaying) = Row(
-    Modifier.clip(CircleShape).clickable(role = Role.Button, onClick = now.openSpotify).heightIn(min = 36.dp).padding(horizontal = 12.dp),
-    Arrangement.spacedBy(6.dp), Alignment.CenterVertically,
-) {
-    DetailText("Abrir no Spotify", color = look.colors.text)
-    Icon(PlayerIcons.OpenOutside, null, Modifier.size(16.dp))
+private fun Times(now: NowPlaying) = Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
+    val style = look.type.detail.copy(fontFeatureSettings = "tnum", fontSize = 13.sp, lineHeight = 16.sp)
+    Text(clock(now.position.value), color = look.colors.muted, style = style)
+    Text(clock(now.track.durationMs), color = look.colors.muted, style = style)
 }
 
-@Composable
-private fun FavoriteButton(now: NowPlaying, button: @Composable (toggle: () -> Unit) -> Unit) {
-    // Nulo enquanto não se sabe, para não mostrar o coração errado.
-    if (now.favorite != null) button(now.actions.services.favorite::toggle)
-}
+internal val MARGIN = 20.dp
 
-@Composable
-private fun FavoriteIcon(now: NowPlaying, tint: Color, size: Dp) = Icon(
-    if (now.favorite == true) PlayerIcons.Favorite else PlayerIcons.FavoriteOutline,
-    if (now.favorite == true) "Tirar das favoritas" else "Favoritar", Modifier.size(size), tint,
-)
-
-@Composable
-private fun ShuffleButton(now: NowPlaying) =
-    ModeButton(PlayerIcons.Shuffle, "Aleatório", onOff(now.state.shuffle), now.state.shuffle) { now.player.setShuffle(!now.state.shuffle) }
-
-@Composable
-private fun RepeatButton(now: NowPlaying) =
-    ModeButton(repeatIcon(now.state), "Repetir", repeatStatus(now.state), now.state.repeat != RepeatMode.OFF) { now.player.setRepeat(nextRepeat(now.state)) }
-
-@Composable
-private fun ModeButton(icon: ImageVector, name: String, status: String, on: Boolean, onClick: () -> Unit) {
-    val tint = when {
-        !on -> look.colors.muted
-        look.theme == AppTheme.NOTHING -> look.colors.accent
-        else -> look.colors.text
-    }
-    IconButton(onClick = onClick, Modifier.semantics { stateDescription = status }) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(icon, name, Modifier.size(26.dp), tint)
-            // Só a cor não bastaria para saber que está ligado.
-            if (on) Box(Modifier.offset(y = 18.dp).size(5.dp).background(tint, CircleShape))
-        }
-    }
-}
+/** O verde que o Spotify usa para dizer que o som está em outro aparelho. */
+internal val ELSEWHERE = Color(0xFF1ED760)
 
 /** Ao mudar de desenho, um some encolhendo enquanto o outro cresce. */
 @Composable
@@ -515,20 +416,3 @@ internal fun PlayPauseIcon(state: PlayerState, size: Dp, tint: Color) = MorphIco
 internal fun playIcon(state: PlayerState) = if (state.isPlaying) PlayerIcons.Pause else PlayerIcons.Play
 
 internal fun playName(state: PlayerState) = if (state.isPlaying) "Pausar" else "Tocar"
-
-@Composable
-private fun repeatIcon(state: PlayerState) = if (state.repeat == RepeatMode.ONE) PlayerIcons.RepeatOne else PlayerIcons.Repeat
-
-private fun onOff(on: Boolean) = if (on) "Ligado" else "Desligado"
-
-private fun repeatStatus(state: PlayerState) = when (state.repeat) {
-    RepeatMode.OFF -> "Desligado"
-    RepeatMode.ALL -> "Toda a fila"
-    RepeatMode.ONE -> "Só esta música"
-}
-
-private fun nextRepeat(state: PlayerState) = when (state.repeat) {
-    RepeatMode.OFF -> RepeatMode.ALL
-    RepeatMode.ALL -> RepeatMode.ONE
-    RepeatMode.ONE -> RepeatMode.OFF
-}

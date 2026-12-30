@@ -314,6 +314,20 @@ Diferenças em relação aos desenhos:
 - "Celular" mostra músicas, pastas, álbuns, artistas e playlists. A busca é uma só, com escolha entre Spotify e Celular, sem misturar os resultados.
 - A 0.5.0 refez a navegação a partir de um vídeo de referência: barra com Início, Novidades, Rádio, Celular e Buscar, que encolhe ao descer a lista. Os Ajustes saíram da barra e abrem pela foto do perfil, no alto, ao lado dos Amigos. O player é uma folha que cresce do mini player acompanhando o dedo (`PlayerSheet.kt`). O carrossel de capas grandes fica em `Hero.kt`.
 - Limites da API do Spotify que moldaram a 0.5.0: a lista de lançamentos foi removida, então Novidades junta os álbuns recentes dos artistas mais ouvidos e a busca `tag:new`. Não há rádio pública: ela toca uma música e depende da reprodução automática do Spotify. Não há atividade nem lista de amigos: a tela Amigos depende do librespot.
+- **Player refeito na 0.7.0 (30/12/2026, a pedido do usuário):**
+  - A capa vai de ponta a ponta e se dissolve nas próprias cores, também nas músicas do Spotify. **Isso sai das regras de desenho do Spotify**, que pedem a capa inteira, sem corte nem efeito. Foi um pedido explícito e vale só para o player; o resto do app segue a regra. Rever antes de distribuir.
+  - Cinco seções na mesma tela: player, letra, fila, equalizador e créditos. O único "Abrir no Spotify" do player fica em Créditos, além do que inicia um Jam.
+  - Letra e créditos do Spotify vêm do próprio Spotify, pelo librespot (`pesquisas.rs`). Com o Soloist não há letra. Nas músicas do aparelho, vêm do arquivo. Faltam o `.lrc` separado e a busca na internet.
+  - A rádio usa a do próprio Spotify com o librespot. Com o Soloist, a Web API não tem rádio, então o app junta músicas dos mesmos artistas.
+  - Aleatório e repetir: o app guarda a escolha, envia ao motor sempre que ele começa e confere depois. `compilar_librespot.py` também corrige o librespot, que desligava o "repetir uma" ao pular de música.
+  - Outros aparelhos da conta são comandados pela Web API, consultada a cada 5 s com o player à vista. O Jam só pode ser criado no app do Spotify, e o librespot não acompanha um.
+  - Para ver o player no emulador, use `-gpu host`: o vídeo por software do emulador fecha sozinho nessa tela.
+- **Fila, som e colunas do Nothing na 0.7.1 (30/12/2026):**
+  - A fila vem do próprio librespot (`fila.rs`), na hora em que a ordem muda. Antes o app esperava 1,5 s e perguntava à Web API. O motor pede ao Spotify, de uma vez, o nome das músicas que ainda não conhece; a Web API ficou de reserva e para os outros aparelhos.
+  - O librespot entrega o som sem limitar os picos, e muitas músicas passam do máximo ao serem descomprimidas (0,5 dB num teste feito aqui). O Android corta o excesso, o que distorce os trechos altos. Agora cada música é abaixada só o que o pico dela pede, mais 1 dB de folga. Não há compressão nem volume igualado entre músicas.
+  - O volume do Spotify Connect não mexe mais no som daqui: valem os botões do celular.
+  - Créditos mostra o arquivo recebido. O librespot vai até Ogg Vorbis de 320 kbps; sem perdas, só com o Soloist.
+  - As colunas do Nothing acendem aos poucos e balançam em volta do ponto da música. Param em pausa e com visuais leves.
 - A 0.4.1 é reduzida pelo R8: o APK caiu de 40 MB para 13 MB. As classes do projeto são mantidas inteiras em `regras-r8.pro`.
 - Com duas placas de vidro na tela, o HyperOS calcula o vidro em meia resolução e guarda a sombra pronta. No emulador, sem placa de vídeo e com música tocando, os quadros atrasados na rolagem caíram de 39% para 14% a 17%, e ao abrir e fechar o player, de 44% para 18% a 28%. Falta medir no S24 Ultra. Os visuais leves tiraram quase todo o atraso da rolagem (menos de 1%).
 - A letra da música entra na etapa 4. O player ainda não mostra o lugar dela.

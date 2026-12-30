@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import player.core.domain.FileNotes
 import player.core.domain.HistoryRepository
 import player.core.domain.PlayQueue
 import player.core.domain.PlayerController
@@ -158,6 +159,12 @@ class Media3PlayerController(
     override fun dismissError() {
         error = null
         publish()
+    }
+
+    /** O que o arquivo que está tocando guarda. Nulo enquanto ele não foi aberto. */
+    fun notes(): FileNotes? {
+        val tracks = player.currentTracks.groups.takeIf { it.isNotEmpty() } ?: return null
+        return readNotes(tracks.flatMap { group -> (0 until group.length).mapNotNull { group.getTrackFormat(it).metadata } })
     }
 
     /** Fila para o Android recomeçar a música quando o app estava fechado. Nulo se não há nada salvo. */

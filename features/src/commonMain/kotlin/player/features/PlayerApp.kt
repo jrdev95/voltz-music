@@ -48,32 +48,35 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import player.core.domain.AudioFormat
 import player.core.domain.CurrentFavorite
 import player.core.domain.FavoritesRepository
+import player.core.domain.FileNotes
 import player.core.domain.HistoryRepository
 import player.core.domain.LibraryIndex
 import player.core.domain.LibraryRepository
@@ -84,6 +87,7 @@ import player.core.domain.SpotifyAccount
 import player.core.domain.SpotifyCatalog
 import player.core.domain.SpotifyPlayer
 import player.core.domain.Track
+import player.core.dsp.EqualizerSettings
 import player.designsystem.AppTheme
 import player.designsystem.Appearance
 import player.designsystem.Backdrop
@@ -116,7 +120,19 @@ class PlayerServices(
     val spotifyPlayer: SpotifyPlayer,
     /** O formato do arquivo que está tocando, ou nulo se ainda não se sabe. */
     val quality: () -> AudioFormat?,
+    /** O arquivo que o Spotify mandou para este aparelho, como "Muito alta, Ogg Vorbis de 320 kbps". */
+    val spotifyQuality: () -> String?,
+    /** Letra e créditos guardados no arquivo que está tocando. Nulo enquanto ele não foi aberto. */
+    val notes: () -> FileNotes?,
+    val equalizer: EqualizerHost,
+    val share: (Track) -> Unit,
+    /** Abre a escolha de fone ou caixa do sistema. Falso se ele não tem uma. */
+    val openSoundOutput: () -> Boolean,
 )
+
+interface EqualizerHost {
+    var settings: EqualizerSettings
+}
 
 enum class LibraryAccess { GRANTED, NOT_ASKED, DENIED }
 
@@ -180,8 +196,9 @@ fun PlayerApp(
     PlayerTheme(appearance.choice, isSystemInDarkTheme(), appearance.reduceMotion, colors) {
         val look = look
         val current = state.current
-        val overlay = navigator.overlay
-        val overCover = !showWelcome && look.theme == AppTheme.HYPER && overlay == Screen.NowPlaying && current != null && !current.isSpotify
+        val open = navigator.playerOpen
+        // A capa vai até o alto da tela, atrás da barra de status.
+        val overCover = !showWelcome && open && navigator.section == PlayerSection.PLAYER && current != null
         LaunchedEffect(look.dark, overCover) { appearance.setDarkBarIcons(!look.dark && !overCover) }
 
         if (showWelcome) {
@@ -192,6 +209,14 @@ fun PlayerApp(
             }
             return@PlayerTheme
         }
+        // O outro aparelho não avisa o que mudou: o app pergunta, só com a tela acesa.
+        LaunchedEffect(state.remoteDevice != null) {
+            while (state.remoteDevice != null) {
+                withFrameMillis { }
+                services.spotifyPlayer.refreshRemote()
+                delay(REMOTE_EVERY_MS)
+            }
+        }
         // A foto e os amigos aparecem no alto de todas as abas.
         LaunchedEffect(browser, account.signedIn) { if (account.signedIn && browser.home == null) browser.loadHome() }
 
@@ -199,13 +224,12 @@ fun PlayerApp(
             val backdrop = rememberBackdrop()
             val density = LocalDensity.current
             val fold = remember(density) { BarsFold(with(density) { 24.dp.toPx() }) }
-            val sheet = remember { PlayerSheet(uiScope, navigator.overlay != null) }
-            LaunchedEffect(overlay != null, look.lite) { sheet.settle(overlay != null, null, look.lite) }
-            val release = { open: Boolean, velocity: Float ->
-                val isOpen = navigator.overlay != null
-                if (open && !isOpen) navigator.open(Screen.NowPlaying) else if (!open && isOpen) navigator.back()
+            val sheet = remember { PlayerSheet(uiScope, navigator.playerOpen) }
+            LaunchedEffect(open, look.lite) { sheet.settle(open, null, look.lite) }
+            val release = { opens: Boolean, velocity: Float ->
+                if (!opens) navigator.closePlayer() else if (!navigator.playerOpen) navigator.open(Screen.NowPlaying)
                 // Com o dedo, a folha continua na velocidade em que vinha.
-                uiScope.launch { sheet.settle(open, velocity, look.lite) }
+                uiScope.launch { sheet.settle(opens, velocity, look.lite) }
                 Unit
             }
             var barsHeight by remember { mutableStateOf(0.dp) }
@@ -249,19 +273,12 @@ fun PlayerApp(
                         }
                     }
                 }
-                if (overlay != null || sheet.visible) PlayerSheetBox(sheet, look.lite, { LookBackground(player = true) }) {
+                if (open || sheet.visible) PlayerSheetBox(sheet, look.lite, { LookBackground(player = true) }) {
                     CompositionLocalProvider(LocalBottomSpace provides system, LocalSheetDrag provides Modifier.dragsSheet(sheet, release)) {
-                        // Ao fechar, o player continua desenhado até sumir.
-                        Screens(Shown(navigator.tab, navigator.overlayDepth.coerceAtLeast(1), overlay ?: Screen.NowPlaying), look.lite) { shown ->
-                            when (shown) {
-                                Screen.Queue -> Box(Modifier.statusBarsPadding()) { QueueScreen(state, actions) }
-                                Screen.Diagnostics -> Box(Modifier.statusBarsPadding()) { DiagnosticsPage(navigator, diagnostics) }
-                                else -> NowPlayingScreen(state, actions)
-                            }
-                        }
+                        NowPlayingScreen(state, account, actions)
                     }
                 }
-                state.error?.let { ErrorBar(it, services.player::dismissError, Modifier.align(Alignment.BottomCenter).padding(bottom = if (overlay != null) system + 12.dp else maxOf(barsHeight, system))) }
+                state.error?.let { ErrorBar(it, services.player::dismissError, Modifier.align(Alignment.BottomCenter).padding(bottom = if (open) system + 12.dp else maxOf(barsHeight, system))) }
             }
             choosingPlaylist?.let { tracks -> AddToPlaylistDialog(tracks, actions) { choosingPlaylist = null } }
         }
@@ -273,6 +290,8 @@ internal val EASE = CubicBezierEasing(0.2f, 0f, 0f, 1f)
 
 /** Chega rápido e pousa devagar. */
 internal val EASE_OUT = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)
+
+private const val REMOTE_EVERY_MS = 5_000L
 
 internal data class Shown(val tab: Tab, val depth: Int, val screen: Screen)
 

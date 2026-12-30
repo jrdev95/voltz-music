@@ -3,7 +3,7 @@
 Uso: python compilar_librespot.py <pasta do NDK> [abi]
 Precisa do Rust com os alvos aarch64-linux-android e x86_64-linux-android.
 """
-import glob, os, shutil, subprocess, sys
+import glob, hashlib, os, shutil, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROJECT = os.path.join(HERE, "librespot")
@@ -15,27 +15,60 @@ SOURCE = os.path.join(OUT, "librespot")
 REPOSITORY = "https://github.com/librespot-org/librespot"
 REVISION = "15e02e86c72d96dd39d548e3749f00abe39ffdde"
 
+# Arquivo, trecho original e o que entra no lugar.
+CHANGES = [
+    # O login usa o identificador do Spotify de computador, o único que aceita voltar para este aparelho. O Spotify
+    # recusa esse identificador vindo de um programa que diz rodar no Android.
+    ("core/src/config.rs", "pub const OS: &str = std::env::consts::OS;", 'pub const OS: &str = "linux";'),
+    # Ao abrir uma lista ou receber a música de outro aparelho, ele não conta se ficou no aleatório ou repetindo.
+    ("connect/src/spirc.rs", """        if self.connect_state.current_track(MessageField::is_some) {
+            self.load_track(cmd_options.start_playing, cmd_options.seek_to)?;""", """        self.tell_options();
+        if self.connect_state.current_track(MessageField::is_some) {
+            self.load_track(cmd_options.start_playing, cmd_options.seek_to)?;"""),
+    ("connect/src/spirc.rs", """        self.load_track(is_playing, position.try_into()?)
+    }
+""", """        self.tell_options();
+        self.load_track(is_playing, position.try_into()?)
+    }
+
+    fn tell_options(&self) {
+        self.player.emit_shuffle_changed_event(self.connect_state.shuffling_context());
+        self.player.emit_repeat_changed_event(self.connect_state.repeat_context(), self.connect_state.repeat_track());
+    }
+"""),
+    # Ele só conta a fila ao abrir uma lista. Assim conta também ao trocar a ordem e ao mudar de música, antes de avisar o
+    # Spotify, que demora a responder.
+    ("connect/src/spirc.rs", """    async fn notify(&mut self) -> Result<(), Error> {
+""", """    async fn notify(&mut self) -> Result<(), Error> {
+        self.emit_set_queue_event();
+"""),
+    # Pular com "repetir uma" ligado passa a repetir a próxima, como no player das músicas do aparelho.
+    ("connect/src/state/tracks.rs", """        // when we skip in repeat track, we don't repeat the current track anymore
+        if self.repeat_track() {
+            self.set_repeat_track(false);
+        }
+
+""", ""),
+]
+VERSION = REVISION + " " + hashlib.sha256(repr(CHANGES).encode()).hexdigest()[:12]
+
 
 def prepare():
-    """Baixa o librespot na versão certa e muda uma linha: ele se apresenta como o Spotify de computador.
-
-    O login usa o identificador do Spotify de computador, o único que aceita voltar para este aparelho. O Spotify
-    recusa esse identificador vindo de um programa que diz rodar no Android.
-    """
+    """Baixa o librespot na versão certa e faz nele as mudanças de CHANGES."""
     mark = os.path.join(SOURCE, "pronto")
-    if os.path.exists(mark) and open(mark).read() == REVISION:
+    if os.path.exists(mark) and open(mark).read() == VERSION:
         return
     os.makedirs(SOURCE, exist_ok=True)
     git = lambda *words: subprocess.run(["git", "-C", SOURCE, *words], check=True)
     git("init", "--quiet")
     git("fetch", "--quiet", "--depth", "1", REPOSITORY, REVISION)
     git("checkout", "--quiet", "--force", "FETCH_HEAD")
-    config = os.path.join(SOURCE, "core", "src", "config.rs")
-    text = open(config, encoding="utf-8").read()
-    original = "pub const OS: &str = std::env::consts::OS;"
-    assert text.count(original) == 1, "o librespot mudou: confira a linha do sistema em core/src/config.rs"
-    open(config, "w", encoding="utf-8", newline="\n").write(text.replace(original, 'pub const OS: &str = "linux";'))
-    open(mark, "w").write(REVISION)
+    for name, original, changed in CHANGES:
+        path = os.path.join(SOURCE, *name.split("/"))
+        text = open(path, encoding="utf-8").read()
+        assert text.count(original) == 1, f"o librespot mudou: confira {name}"
+        open(path, "w", encoding="utf-8", newline="\n").write(text.replace(original, changed))
+    open(mark, "w").write(VERSION)
 
 
 prepare()

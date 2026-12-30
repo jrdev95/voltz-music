@@ -84,6 +84,14 @@ fun shrink(image: ImageBitmap, side: Int): ImageBitmap {
     return small
 }
 
+/** A capa tão desfocada que só restam as cores no lugar. Pequena: quem usa a estica. */
+fun soften(image: ImageBitmap): ImageBitmap {
+    // Encolher e esticar aos poucos desfoca sem deixar a grade dos pontos aparecer.
+    var soft = shrink(image, 6)
+    for (side in listOf(12, 24, 48, 96)) soft = shrink(soft, side)
+    return soft
+}
+
 private fun distance(a: Float, b: Float) = abs(a - b).let { min(it, 360 - it) }
 
 private fun hue(a: Float, b: Float) = ((atan2(b, a) * 180 / PI).toFloat() + 360) % 360

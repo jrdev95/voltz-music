@@ -12,8 +12,8 @@ android {
         applicationId = "app.voltz.music"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 16
-        versionName = "0.6.2"
+        versionCode = 18
+        versionName = "0.7.1"
     }
     buildTypes {
         // Assinada com a chave de teste para instalar por cima. A chave definitiva vem antes da distribuição.

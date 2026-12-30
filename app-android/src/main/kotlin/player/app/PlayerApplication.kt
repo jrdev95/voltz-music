@@ -34,6 +34,7 @@ import player.core.domain.PlaylistsRepository
 import player.core.domain.QueueStore
 import player.core.domain.SwitchingPlayer
 import player.features.ArtworkLoader
+import player.features.EqualizerHost
 import player.features.PlayerServices
 import player.platform.audio.Media3PlayerController
 import player.platform.audio.PlaybackHost
@@ -83,12 +84,19 @@ private val appModule = module {
     single<DeviceLibrary> { MediaStoreLibrary(get()) }
     single<LibraryRepository> { LocalLibraryRepository(get<PlayerDatabase>().library(), get(), get()) }
     single { Media3PlayerController(get<Context>(), get(), get(), get()) }
+    single<EqualizerHost>(createdAtStart = true) { SavedEqualizer(get(), get<Media3PlayerController>().engine) }
     single { Spotify(get<Context>(), get(), keepAlive = get<Media3PlayerController>()::keepAlive) }
     single { SwitchingPlayer(get<Media3PlayerController>(), get<Spotify>().player, get()) } bind PlayerController::class
     single { CurrentFavorite(get<PlayerController>().state, get(), get<Spotify>().catalog, get()) }
     single<ArtworkLoader> { ThumbnailArtworkLoader(get(), get<Spotify>()::picture) }
     single {
         val spotify = get<Spotify>()
-        PlayerServices(get(), get(), get(), get(), get(), get(), get(), spotify, spotify.catalog, spotify.player, quality = { get<Media3PlayerController>().engine.snapshot().format() })
+        val local = get<Media3PlayerController>()
+        val context = get<Context>()
+        PlayerServices(
+            get(), get(), get(), get(), get(), get(), get(), spotify, spotify.catalog, spotify.player,
+            quality = { local.engine.snapshot().format() }, spotifyQuality = spotify::quality, notes = local::notes, equalizer = get(),
+            share = { share(context, it) }, openSoundOutput = { openSoundOutput(context) },
+        )
     }
 }

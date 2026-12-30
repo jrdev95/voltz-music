@@ -3,6 +3,8 @@
 
 mod amigos;
 mod avisos;
+mod fila;
+mod pesquisas;
 mod registro;
 mod som;
 
@@ -10,7 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use avisos::{emit, item, position};
+use avisos::{emit, item, position, quality};
 use futures_util::StreamExt;
 use librespot_connect::{ConnectConfig, LoadContextOptions, LoadRequest, LoadRequestOptions, Options, PlayingTrack, Spirc};
 use librespot_core::authentication::Credentials;
@@ -19,7 +21,7 @@ use librespot_core::config::{DeviceType, SessionConfig};
 use librespot_core::error::ErrorKind;
 use librespot_core::{Error, Session, SpotifyUri};
 use librespot_discovery::Discovery;
-use librespot_playback::config::{Bitrate, PlayerConfig, VolumeCtrl};
+use librespot_playback::config::{Bitrate, NormalisationMethod, PlayerConfig};
 use librespot_playback::mixer::{Mixer, MixerConfig, softmixer::SoftMixer};
 use librespot_playback::player::{Player, PlayerEvent};
 use log::{info, warn};
@@ -58,12 +60,26 @@ struct Now {
     shuffle: bool,
     repeat: bool,
     repeat_track: bool,
+    /// O aleatório e a repetição que o app já conhece. O librespot repete o aviso sem nada ter mudado.
+    told: Option<(bool, &'static str)>,
+    told_context: Option<Option<String>>,
+    queue: fila::Queue,
     /// Já tocou alguma coisa nesta sessão: uma chave negada é então um caso isolado.
     proven: bool,
     failures: u32,
 }
 
 impl Now {
+    /// Verdadeiro quando o app ainda não sabe do aleatório ou da repetição atuais.
+    fn news(&mut self) -> bool {
+        let options = Some((self.shuffle, self.repeating()));
+        std::mem::replace(&mut self.told, options) != options
+    }
+
+    fn repeating(&self) -> &'static str {
+        if self.repeat_track { "track" } else if self.repeat { "context" } else { "off" }
+    }
+
     fn at(&self) -> u32 {
         self.position_ms + self.since.map_or(0, |s| s.elapsed().as_millis() as u32)
     }
@@ -122,16 +138,25 @@ async fn run() {
         Ok(cache) => cache.with_memory_credentials(),
         Err(e) => return warn!("sem memória para a sessão: {e}"),
     };
-    let mixer = match SoftMixer::open(MixerConfig { volume_ctrl: VolumeCtrl::Linear, ..Default::default() }) {
+    let mixer = match SoftMixer::open(MixerConfig::default()) {
         Ok(mixer) => Arc::new(mixer),
         Err(e) => return warn!("sem controle de volume: {e}"),
     };
     let signals = Arc::new(Signals::default());
     let mut session = Session::new(config.clone(), Some(cache.clone()));
     let player = Player::new(
-        PlayerConfig { bitrate: Bitrate::Bitrate320, ..Default::default() },
+        PlayerConfig {
+            bitrate: Bitrate::Bitrate320,
+            // Muitas músicas passam do máximo ao serem descomprimidas, e o Android corta o que passa: é um chiado nos
+            // trechos altos. Este modo só abaixa a música o quanto o pico dela pede. O ganho enorme desliga a outra metade
+            // dele, que igualaria o volume entre as músicas.
+            normalisation: true,
+            normalisation_method: NormalisationMethod::Basic,
+            normalisation_pregain_db: 100.0,
+            ..Default::default()
+        },
         session.clone(),
-        mixer.get_soft_volume(),
+        Box::new(som::Headroom),
         {
             let signals = signals.clone();
             move || Box::new(BridgeSink::new(socket, signals))
@@ -161,6 +186,8 @@ async fn run() {
             name: name.clone(),
             device_type: DeviceType::Smartphone,
             initial_volume: u16::MAX,
+            // Quem manda no volume são os botões do celular. O do Spotify ficaria baixo sem nada na tela mostrar.
+            disable_volume: true,
             emit_set_queue_events: true,
             ..Default::default()
         };
@@ -327,6 +354,8 @@ fn obey(command: &Value, spirc: &Spirc, session: &Session, friends: &amigos::Kno
                 None => LoadRequest::from_tracks(now.uris.clone(), options),
             };
             now.context = context;
+            now.told_context = None;
+            now.queue.forget();
             now.playing = true;
             now.failures = 0;
             signals.discard.store(true, Ordering::Release);
@@ -368,14 +397,17 @@ fn obey(command: &Value, spirc: &Spirc, session: &Session, friends: &amigos::Kno
         // Fora de uso o librespot ignora estes três: valem para a próxima lista.
         "set_shuffle" => {
             now.shuffle = enabled;
+            now.told = None;
             if now.active { spirc.shuffle(enabled) } else { Ok(()) }
         }
         "set_repeat_context" => {
             now.repeat = enabled;
+            now.told = None;
             if now.active { spirc.repeat(enabled) } else { Ok(()) }
         }
         "set_repeat_track" => {
             now.repeat_track = enabled;
+            now.told = None;
             if now.active { spirc.repeat_track(enabled) } else { Ok(()) }
         }
         "add_to_queue" => spirc.add_to_queue(SpotifyUri::from_uri(command["uri"].as_str().unwrap_or_default())?),
@@ -383,8 +415,16 @@ fn obey(command: &Value, spirc: &Spirc, session: &Session, friends: &amigos::Kno
             amigos::answer(session.clone(), friends.clone());
             Ok(())
         }
+        "ask" => {
+            pesquisas::answer(session.clone(), command);
+            Ok(())
+        }
         // O Soloist precisa destes; aqui o estado chega sozinho.
-        "activate" | "get_state" | "get_queue" => Ok(()),
+        "activate" | "get_state" => Ok(()),
+        "get_queue" => {
+            now.queue.tell(session);
+            Ok(())
+        }
         other => {
             warn!("pedido desconhecido: {other}");
             Ok(())
@@ -394,10 +434,15 @@ fn obey(command: &Value, spirc: &Spirc, session: &Session, friends: &amigos::Kno
 
 fn tell(event: PlayerEvent, spirc: &Spirc, session: &Session, now: &mut Now) {
     let state = |status: &str, at: u32, moving: bool| emit(json!({ "type": "playback_state", "status": status, "position": position(at, moving) }));
-    // A fila daqui vem sem os nomes das músicas: o app busca a lista completa na Web API.
-    let stale = || emit(json!({ "type": "queue_stale" }));
+    let options = |now: &mut Now| if now.news() {
+        emit(json!({ "type": "options_changed", "options": { "shuffle": now.shuffle, "repeat": now.repeating() } }));
+    };
     match event {
-        PlayerEvent::SessionConnected { .. } => now.active = true,
+        PlayerEvent::SessionConnected { .. } => {
+            now.active = true;
+            now.told_context = None;
+            now.queue.forget();
+        }
         // Queda da rede: segue valendo o que tocava, para retomar.
         PlayerEvent::SessionDisconnected { .. } if session.is_invalid() => {}
         PlayerEvent::SessionDisconnected { .. } => {
@@ -407,8 +452,7 @@ fn tell(event: PlayerEvent, spirc: &Spirc, session: &Session, now: &mut Now) {
         }
         PlayerEvent::TrackChanged { audio_item } => {
             now.track = Some(audio_item.uri.clone());
-            emit(json!({ "type": "track_changed", "item": item(&audio_item) }));
-            stale();
+            emit(json!({ "type": "track_changed", "item": item(&audio_item), "audio_quality": quality(&audio_item.files) }));
         }
         PlayerEvent::Loading { position_ms, .. } => {
             // Pular com a música pausada também passa por aqui.
@@ -437,22 +481,22 @@ fn tell(event: PlayerEvent, spirc: &Spirc, session: &Session, now: &mut Now) {
         }
         PlayerEvent::ShuffleChanged { shuffle } => {
             now.shuffle = shuffle;
-            emit(json!({ "type": "options_changed", "options": { "shuffle": shuffle } }));
-            stale();
+            options(now);
         }
         PlayerEvent::RepeatChanged { context, track } => {
             now.repeat = context;
             now.repeat_track = track;
-            let repeat = if track { "track" } else if context { "context" } else { "off" };
-            emit(json!({ "type": "options_changed", "options": { "repeat": repeat } }));
-            stale();
+            options(now);
         }
-        PlayerEvent::SetQueue { context_uri, .. } => {
+        PlayerEvent::SetQueue { context_uri, next_tracks, .. } => {
             // Listas soltas ganham um endereço interno que não serve para tocar de novo.
             let kind = context_uri.split(':').nth(1).unwrap_or_default();
             now.context = matches!(kind, "album" | "playlist" | "artist" | "show" | "user" | "collection").then_some(context_uri);
-            emit(json!({ "type": "context_changed", "context": { "uri": now.context } }));
-            stale();
+            if now.told_context.as_ref() != Some(&now.context) {
+                now.told_context = Some(now.context.clone());
+                emit(json!({ "type": "context_changed", "context": { "uri": now.context } }));
+            }
+            now.queue.show(session, next_tracks.into_iter().map(|track| track.uri));
         }
         PlayerEvent::Unavailable { .. } => {
             now.failures += 1;
@@ -469,6 +513,19 @@ fn tell(event: PlayerEvent, spirc: &Spirc, session: &Session, now: &mut Now) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tells_shuffle_and_repeat_only_when_they_change() {
+        let mut now = Now::default();
+        assert!(now.news());
+        assert!(!now.news());
+        now.repeat = true;
+        assert!(now.news());
+        assert_eq!(now.repeating(), "context");
+        now.repeat_track = true;
+        assert!(now.news());
+        assert_eq!(now.repeating(), "track");
+    }
 
     #[test]
     fn uses_the_saved_login_before_the_browser_one() {

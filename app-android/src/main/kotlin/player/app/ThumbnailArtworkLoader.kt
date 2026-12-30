@@ -26,7 +26,7 @@ class ThumbnailArtworkLoader(private val context: Context, private val download:
     override suspend fun load(cover: Cover, large: Boolean): ImageBitmap? {
         val key = key(cover, large)
         memory[key]?.let { return it }
-        cover.url?.let { url -> return download(url)?.asImageBitmap()?.also { memory.put(key, it) } }
+        cover.url?.let { url -> return download(if (large) url.replace(MEDIUM, LARGE) else url)?.asImageBitmap()?.also { memory.put(key, it) } }
         return withContext(dispatcher) {
             val side = if (large) LARGE_PX else SMALL_PX
             try {
@@ -41,11 +41,15 @@ class ThumbnailArtworkLoader(private val context: Context, private val download:
         }
     }
 
-    private fun key(cover: Cover, large: Boolean) = cover.url ?: if (large) "${cover.uri} g" else cover.uri
+    private fun key(cover: Cover, large: Boolean) = (cover.url ?: cover.uri) + if (large) " g" else ""
 
     private companion object {
         const val MEMORY_KB = 32 * 1024
         const val SMALL_PX = 168
         const val LARGE_PX = 1024
+
+        /** O começo do nome das capas do Spotify diz o tamanho: 300 e 640 pontos. */
+        const val MEDIUM = "/ab67616d00001e02"
+        const val LARGE = "/ab67616d0000b273"
     }
 }

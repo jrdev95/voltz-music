@@ -2,7 +2,11 @@ package player.platform.spotify
 
 import org.json.JSONArray
 import org.json.JSONObject
+import player.core.domain.CreditGroup
+import player.core.domain.LyricLine
+import player.core.domain.Lyrics
 import player.core.domain.SpotifyCollection
+import player.core.domain.SpotifyDevice
 import player.core.domain.SpotifyPage
 import player.core.domain.Track
 
@@ -67,3 +71,40 @@ internal fun <T> JSONObject.toPage(convert: (JSONObject) -> T?): SpotifyPage<T> 
     val end = optInt("offset") + (received?.length() ?: 0)
     return SpotifyPage(received.objects().mapNotNull(convert), end.takeIf { text("next") != null && (received?.length() ?: 0) > 0 }, optInt("total"))
 }
+
+/** Nulo para os que não aceitam comandos. */
+internal fun JSONObject.toDevice(): SpotifyDevice? {
+    val id = text("id") ?: return null
+    if (optBoolean("is_restricted")) return null
+    val kind = when (text("type")?.lowercase()) {
+        "computer", "automobile" -> SpotifyDevice.Kind.COMPUTER
+        "smartphone", "tablet" -> SpotifyDevice.Kind.PHONE
+        "tv", "stb", "castvideo", "gameconsole", "game_console" -> SpotifyDevice.Kind.TV
+        else -> SpotifyDevice.Kind.SPEAKER
+    }
+    return SpotifyDevice(id, text("name") ?: "Aparelho sem nome", kind, optBoolean("is_active"))
+}
+
+/** A letra no formato dos apps do Spotify. */
+internal fun JSONObject.toLyrics(): Lyrics? {
+    val lyrics = optJSONObject("lyrics") ?: return null
+    // Os outros valores são por sílaba, ou sem tempo nenhum.
+    val timed = lyrics.text("syncType").orEmpty().endsWith("_SYNCED")
+    val lines = lyrics.optJSONArray("lines").objects().map { line ->
+        LyricLine(line.text("startTimeMs")?.toLongOrNull().takeIf { timed }, line.text("words").orEmpty().trim())
+    }
+    return if (lines.any { it.text.isNotEmpty() }) Lyrics(lines, lyrics.text("providerDisplayName") ?: lyrics.text("provider")) else null
+}
+
+internal fun JSONObject.toCredits(): List<CreditGroup> = optJSONArray("roleCredits").objects().mapNotNull { group ->
+    val people = group.optJSONArray("artists").objects().mapNotNull { it.text("name") }.distinct()
+    if (people.isEmpty()) null else CreditGroup(group.text("roleTitle").let { ROLES[it?.lowercase()] ?: it ?: "Créditos" }, people)
+} + optJSONArray("sourceNames").let { names ->
+    val sources = (0 until (names?.length() ?: 0)).mapNotNull { names?.optString(it)?.ifBlank { null } }
+    if (sources.isEmpty()) emptyList() else listOf(CreditGroup("Fonte", sources))
+}
+
+private val ROLES = mapOf(
+    "performers" to "Interpretada por", "performed by" to "Interpretada por", "writers" to "Escrita por", "written by" to "Escrita por",
+    "producers" to "Produzida por", "produced by" to "Produzida por",
+)

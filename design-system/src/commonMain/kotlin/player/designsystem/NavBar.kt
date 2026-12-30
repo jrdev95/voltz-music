@@ -124,7 +124,7 @@ private fun NavButton(item: NavItem, chosen: Boolean, open: () -> Float, onClick
 
 /** O desenho vazado some enquanto o cheio aparece. */
 @Composable
-private fun NavIcon(item: NavItem, open: () -> Float, off: Color, on: Color) = Box {
+internal fun NavIcon(item: NavItem, open: () -> Float, off: Color, on: Color) = Box {
     Icon(item.icon, null, Modifier.size(24.dp).graphicsLayer { alpha = 1 - open() }, tint = off)
     Icon(item.selectedIcon, null, Modifier.size(24.dp).graphicsLayer { alpha = open() }, tint = on)
 }

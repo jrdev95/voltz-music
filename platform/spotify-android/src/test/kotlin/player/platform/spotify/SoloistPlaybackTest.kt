@@ -37,6 +37,8 @@ class SoloistPlaybackTest {
         assertTrue(playing.shuffle)
         assertEquals(RepeatMode.ALL, playing.repeat)
         assertEquals("Sem perdas, 24 bits", playing.quality)
+        val librespot = playing.after(JSONObject("""{"type":"track_changed","item":${item("9", "Nove")},"audio_quality":{"tier":"very_high","codec":"Ogg Vorbis","kbps":320}}"""))
+        assertEquals("Muito alta, Ogg Vorbis de 320 kbps", librespot.quality)
     }
 
     @Test

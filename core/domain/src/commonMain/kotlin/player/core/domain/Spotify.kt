@@ -46,6 +46,9 @@ data class SpotifyState(
 
     /** O Soloist e a API oficial não contam o que os amigos ouvem. */
     val canSeeFriends: Boolean get() = canPlay && engine == SpotifyEngine.LIBRESPOT
+
+    /** As letras do Spotify e quem escreveu e produziu também só chegam pelo librespot. */
+    val canReadLyrics: Boolean get() = canSeeFriends
 }
 
 /** Conta e preparo do Spotify. As chaves ficam só no aparelho. */
@@ -124,6 +127,13 @@ data class SpotifyNews(
     val everyone: List<SpotifyCollection>,
 )
 
+/** Um lugar em que o Spotify toca. */
+data class SpotifyDevice(val id: String, val name: String, val kind: Kind, val active: Boolean) {
+    enum class Kind { PHONE, COMPUTER, TV, SPEAKER }
+}
+
+data class SpotifyAbout(val album: String?, val released: String?, val label: String?, val copyright: String?)
+
 /** Consultas à API oficial. Falham com [SpotifyException]. */
 interface SpotifyCatalog {
     suspend fun home(): SpotifyHome
@@ -142,6 +152,15 @@ interface SpotifyCatalog {
 
     /** Músicas de um álbum ou playlist. Vazia se o Spotify não mostra o conteúdo a outros apps; tocar ainda funciona. */
     suspend fun tracks(collection: SpotifyCollection, offset: Int = 0): SpotifyPage<Track>
+
+    /** Álbum, lançamento e gravadora, do que a API oficial mostra. */
+    suspend fun about(track: Track): SpotifyAbout
+
+    /** Músicas dos mesmos artistas, para uma rádio quando o motor não sabe montar uma. */
+    suspend fun similar(track: Track): List<Track>
+
+    /** Onde a conta pode tocar agora. */
+    suspend fun devices(): List<SpotifyDevice>
     suspend fun isSaved(trackUri: String): Boolean
     suspend fun setSaved(trackUri: String, saved: Boolean)
 }
@@ -153,8 +172,23 @@ interface SpotifyPlayer : PlayerController {
     /** Toca [collection] a partir de [first], ou do começo, na ordem do Spotify. */
     fun playCollection(collection: SpotifyCollection, first: Track? = null, shuffle: Boolean = false)
 
-    /** Toca [first] e deixa o Spotify seguir com músicas parecidas, como ele faz quando uma lista acaba. */
+    /**
+     * Toca [first] seguida de músicas parecidas, que aparecem na fila. Se ela já está tocando, continua do mesmo ponto.
+     * [PlayerState.radioOf] diz que a fila é uma rádio.
+     */
     fun playRadio(first: Track)
+
+    /** Passa a música para outro aparelho, que os botões continuam comandando, ou a traz de volta. Falha com [SpotifyException]. */
+    suspend fun moveTo(device: SpotifyDevice)
+
+    /** Confere o que o outro aparelho está tocando. Só faz algo quando [PlayerState.remoteDevice] existe. */
+    suspend fun refreshRemote()
+
+    /** Só quando [SpotifyState.canReadLyrics]. Nula se a música não tem letra. Falha com [SpotifyException]. */
+    suspend fun lyrics(track: Track): Lyrics?
+
+    /** Só quando [SpotifyState.canReadLyrics]. Vazia se o Spotify não sabe. Falha com [SpotifyException]. */
+    suspend fun credits(track: Track): List<CreditGroup>
 
     /** Só quando [SpotifyState.canSeeFriends]. Liga o motor se preciso. Falha com [SpotifyException]. */
     suspend fun friends(): List<SpotifyFriend>

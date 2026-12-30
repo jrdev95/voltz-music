@@ -1,9 +1,12 @@
 package player.features
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import player.core.domain.SpotifyCollection
 
 sealed interface Screen {
@@ -16,7 +19,6 @@ sealed interface Screen {
     data object Recent : Screen
     data object MostPlayed : Screen
     data object NowPlaying : Screen
-    data object Queue : Screen
     data object Diagnostics : Screen
     data object Search : Screen
     data object Settings : Screen
@@ -31,6 +33,9 @@ sealed interface Screen {
     data object SpotifyAlbums : Screen
     data class SpotifyDetail(val collection: SpotifyCollection) : Screen
 }
+
+/** O que o player mostra acima dos botões. */
+enum class PlayerSection { PLAYER, LYRICS, QUEUE, EQUALIZER, CREDITS }
 
 /** As abas da barra de baixo. */
 enum class Tab(val root: Screen) {
@@ -53,9 +58,9 @@ class Navigator(private val start: Tab = Tab.DEVICE, initial: List<Screen> = lis
 
     private val player: Int get() = stack.indexOf(Screen.NowPlaying)
 
-    /** O que o player mostra: ele mesmo, ou a fila ou o equalizador abertos a partir dele. Nulo com ele fechado. */
-    val overlay: Screen? get() = if (player > 0) stack.last() else null
-    val overlayDepth: Int get() = if (player > 0) stack.size - player else 0
+    /** O player cobre a tela em que a pessoa estava. */
+    val playerOpen: Boolean get() = player > 0
+    var section by mutableStateOf(PlayerSection.PLAYER)
 
     /** A tela que fica atrás do player. */
     val base: Screen get() = if (player > 0) stack[player - 1] else stack.last()
@@ -67,7 +72,9 @@ class Navigator(private val start: Tab = Tab.DEVICE, initial: List<Screen> = lis
     val tab: Tab get() = Tab.of(stack.first())
 
     fun open(screen: Screen) {
-        if (screen != current) stack.add(screen)
+        if (screen == current) return
+        if (screen == Screen.NowPlaying) section = PlayerSection.PLAYER
+        stack.add(screen)
     }
 
     /** Vai para a aba, no ponto em que ela ficou. Na aba já aberta, volta ao começo dela. */
@@ -79,20 +86,28 @@ class Navigator(private val start: Tab = Tab.DEVICE, initial: List<Screen> = lis
     }
 
     fun back() {
-        if (canGoBack) stack.removeAt(stack.lastIndex) else if (tab != start) openTab(start)
+        // De uma seção, volta primeiro para a capa.
+        if (playerOpen && section != PlayerSection.PLAYER) section = PlayerSection.PLAYER
+        else if (canGoBack) stack.removeAt(stack.lastIndex) else if (tab != start) openTab(start)
+    }
+
+    /** Mostra de novo a tela em que a pessoa estava, seja qual for a seção do player. */
+    fun closePlayer() {
+        while (playerOpen) stack.removeAt(stack.lastIndex)
+        section = PlayerSection.PLAYER
     }
 
     /** Abre um álbum ou artista do aparelho a partir do player, sem deixar o player embaixo. */
-    fun replaceOverlay(screen: Screen) {
-        while (overlay != null) back()
+    fun leavePlayerTo(screen: Screen) {
+        closePlayer()
         if (tab != Tab.DEVICE && tab != Tab.SEARCH) openTab(Tab.DEVICE)
         open(screen)
     }
 
     internal companion object {
         val Saver = listSaver<Navigator, String>(
-            save = { listOf(it.start.name) + it.stack.map(::encode) },
-            restore = { Navigator(Tab.valueOf(it.first()), it.drop(1).mapNotNull(::decode)) },
+            save = { listOf(it.start.name, it.section.name) + it.stack.map(::encode) },
+            restore = { Navigator(Tab.valueOf(it[0]), it.drop(2).mapNotNull(::decode)).apply { section = PlayerSection.valueOf(it[1]) } },
         )
     }
 }
@@ -102,7 +117,7 @@ fun rememberNavigator(start: () -> Tab): Navigator = rememberSaveable(saver = Na
 
 private val SIMPLE = listOf(
     Screen.Library, Screen.Favorites, Screen.Recent, Screen.MostPlayed,
-    Screen.NowPlaying, Screen.Queue, Screen.Diagnostics, Screen.Search, Screen.Settings, Screen.Appearance,
+    Screen.NowPlaying, Screen.Diagnostics, Screen.Search, Screen.Settings, Screen.Appearance,
     Screen.SpotifyHome, Screen.SpotifyNews, Screen.SpotifyRadio, Screen.SpotifyPeople, Screen.SpotifySaved, Screen.SpotifySetup,
     Screen.SpotifyPlaylists, Screen.SpotifyAlbums,
 ).associateBy { it.toString() }

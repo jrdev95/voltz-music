@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use librespot_playback::audio_backend::{Sink, SinkError, SinkResult};
 use librespot_playback::convert::Converter;
 use librespot_playback::decoder::AudioPacket;
+use librespot_playback::mixer::VolumeGetter;
 use librespot_playback::{NUM_CHANNELS, SAMPLE_RATE};
 
 const FORMAT: u32 = 1;
@@ -22,6 +23,16 @@ const FLOAT32: u32 = 5;
 const BYTES_PER_SECOND: u64 = SAMPLE_RATE as u64 * NUM_CHANNELS as u64 * 4;
 /// Som adiantado: o bastante para não falhar, pouco para pausar e pular na hora.
 const AHEAD: u64 = BYTES_PER_SECOND * 3 / 10;
+
+/// 1 dB a menos em tudo. Entre uma amostra e outra a onda passa um pouco do pico medido, e a passagem de 44,1 para
+/// 48 kHz do Android cortaria essa parte.
+pub struct Headroom;
+
+impl VolumeGetter for Headroom {
+    fn attenuation_factor(&self) -> f64 {
+        0.891_250_938
+    }
+}
 
 /// O que os comandos avisam ao som.
 #[derive(Default)]

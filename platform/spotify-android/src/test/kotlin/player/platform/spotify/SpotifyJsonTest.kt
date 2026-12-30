@@ -5,6 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 import player.core.domain.SpotifyCollection
+import player.core.domain.SpotifyDevice
 
 class SpotifyJsonTest {
     @Test
@@ -34,6 +35,30 @@ class SpotifyJsonTest {
         val track = JSONObject("""{"uri":"spotify:track:1","name":"Um","artists":[{"name":"Ana"}],"duration_ms":1}""").toTrack(album)!!
         assertEquals("Disco", track.album)
         assertEquals("capa", track.coverUrl)
+    }
+
+    @Test
+    fun lyricsKeepTheTimesOnlyWhenTheyAreReal() {
+        fun lyrics(type: String) = JSONObject("""{"lyrics":{"syncType":"$type","provider":"musixmatch","providerDisplayName":"Musixmatch",
+            "lines":[{"startTimeMs":"960","words":"Um"},{"startTimeMs":"4020","words":""}]}}""").toLyrics()!!
+        assertEquals(listOf(960L, 4020L), lyrics("LINE_SYNCED").lines.map { it.startMs })
+        assertEquals("Musixmatch", lyrics("LINE_SYNCED").provider)
+        assertEquals(listOf(null, null), lyrics("UNSYNCED").lines.map { it.startMs })
+        assertNull(JSONObject("""{"lyrics":{"syncType":"UNSYNCED","lines":[]}}""").toLyrics())
+    }
+
+    @Test
+    fun creditsAreGroupedByRole() {
+        val credits = JSONObject("""{"roleCredits":[{"roleTitle":"Performers","artists":[{"name":"Ana"},{"name":"Ana"}]},{"roleTitle":"Producers","artists":[]},
+            {"roleTitle":"Mixer","artists":[{"name":"Beto"}]}],"sourceNames":["Selo"]}""").toCredits()
+        assertEquals(listOf("Interpretada por" to listOf("Ana"), "Mixer" to listOf("Beto"), "Fonte" to listOf("Selo")), credits.map { it.role to it.people })
+    }
+
+    @Test
+    fun devicesThatRefuseCommandsAreLeftOut() {
+        assertNull(JSONObject("""{"id":"a","name":"X","is_restricted":true}""").toDevice())
+        assertNull(JSONObject("""{"id":null,"name":"X"}""").toDevice())
+        assertEquals(SpotifyDevice.Kind.TV, JSONObject("""{"id":"a","name":"X","type":"CastVideo"}""").toDevice()!!.kind)
     }
 
     @Test

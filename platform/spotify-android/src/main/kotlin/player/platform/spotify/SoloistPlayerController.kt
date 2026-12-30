@@ -33,12 +33,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
+import player.core.domain.CreditGroup
+import player.core.domain.Lyrics
 import player.core.domain.PlayQueue
 import player.core.domain.PlaybackSource
 import player.core.domain.PlayerState
 import player.core.domain.QueueEntry
 import player.core.domain.RepeatMode
 import player.core.domain.SpotifyCollection
+import player.core.domain.SpotifyDevice
 import player.core.domain.SpotifyException
 import player.core.domain.SpotifyFriend
 import player.core.domain.SpotifyPlayer
@@ -84,6 +87,21 @@ internal class SoloistPlayerController(
     private var queue: Job? = null
     private var asked: CompletableDeferred<List<SpotifyFriend>>? = null
 
+    /** Perguntas ao librespot, pelo número de cada uma. */
+    private val questions = HashMap<Int, CompletableDeferred<JSONObject>>()
+    private var lastQuestion = 0
+
+    /** Onde o Spotify toca quando não é aqui. Os botões passam a comandar esse aparelho pela Web API. */
+    private var remote: SpotifyDevice? = null
+    private var radioOf: String? = null
+
+    /** O último aleatório e a última repetição que a pessoa escolheu. */
+    private var chosenShuffle = false
+    private var chosenRepeat = RepeatMode.OFF
+
+    /** O último estado contado pelo motor deste aparelho, mesmo com o som em outro. */
+    private var playingHere = false
+
     /** O mesmo player, na forma que a notificação e os fones entendem. */
     val sessionPlayer: Player = SessionPlayer()
 
@@ -103,38 +121,190 @@ internal class SoloistPlayerController(
     override fun play(tracks: List<Track>, startIndex: Int, shuffle: Boolean) {
         val first = tracks.getOrNull(startIndex) ?: return
         // Listas soltas não têm endereço próprio, então vão inteiras no pedido, que tem limite de tamanho.
-        val uris = tracks.drop(startIndex).take(MAX_URIS).map { it.uri }
-        begin(first, shuffle) { playOnline(JSONObject().put("uris", JSONArray(uris))) }
+        // As anteriores à escolhida também: o aleatório e a repetição valem para a lista toda.
+        val from = startIndex.coerceAtMost((tracks.size - MAX_URIS).coerceAtLeast(0))
+        val uris = tracks.drop(from).take(MAX_URIS).map { it.uri }
+        begin(first, shuffle) { playOnline(JSONObject().put("uris", JSONArray(uris)).put("offset", JSONObject().put("uri", first.uri))) }
     }
 
     override fun playCollection(collection: SpotifyCollection, first: Track?, shuffle: Boolean) = begin(first, shuffle) {
         val request = JSONObject().put("context_uri", collection.uri)
         if (first != null) playOnline(request.put("offset", JSONObject().put("uri", first.uri)))
+        else if (remote != null) playOnline(request)
         else if (!soloist.load(request)) soloist.send("play", "uri" to collection.uri)
     }
 
-    override fun playRadio(first: Track) = begin(first, shuffle = false) {
-        // Repetindo, a primeira música nunca daria lugar às parecidas.
-        setRepeat(RepeatMode.OFF)
-        playOnline(JSONObject().put("uris", JSONArray(listOf(first.uri))))
+    override fun playRadio(first: Track) {
+        val again = playback.value.track?.uri == first.uri
+        begin(first, shuffle = false, radio = true) {
+            val next = station(first).ifEmpty { api.similar(first).map { it.uri } }
+            val request = JSONObject().put("uris", JSONArray((listOf(first.uri) + next).distinct().take(MAX_URIS)))
+            playOnline(if (again) request.put("position_ms", positionMs) else request)
+        }
     }
 
-    private fun begin(first: Track?, shuffle: Boolean?, action: suspend () -> Unit) {
+    /** A rádio que o próprio Spotify monta. Vazia se o motor não a alcança. */
+    private suspend fun station(first: Track): List<String> {
+        if (!soloist.canAnswer || !soloist.isRunning) return emptyList()
+        val uris = try { ask("radio", first)?.optJSONArray("uris") } catch (_: SpotifyException) { null } ?: return emptyList()
+        return (0 until uris.length()).map(uris::optString).filter { it.startsWith("spotify:track:") }
+    }
+
+    /** Pergunta ao librespot algo que só os apps do Spotify leem. Nulo se o Spotify não tem a resposta. */
+    private suspend fun ask(about: String, track: Track): JSONObject? {
+        val id = ++lastQuestion
+        val answer = CompletableDeferred<JSONObject>()
+        questions[id] = answer
+        try {
+            if (!soloist.send("ask", "id" to id, "about" to about, "uri" to track.uri)) throw SpotifyException(NO_ANSWER)
+            val event = withTimeout(ANSWER_MS) { answer.await() }
+            if (event.optBoolean("failed")) throw SpotifyException(NO_ANSWER)
+            return event.optJSONObject("value")
+        } catch (_: TimeoutCancellationException) {
+            throw SpotifyException(NO_ANSWER)
+        } finally {
+            questions -= id
+        }
+    }
+
+    /** Liga o motor se preciso, sem deixá-lo desligar no meio da pergunta. */
+    private suspend fun <T> awake(read: suspend () -> T): T {
+        idle?.cancel()
+        idle = null
+        try {
+            connect()
+            return read()
+        } finally {
+            publish()
+        }
+    }
+
+    override suspend fun lyrics(track: Track): Lyrics? = awake { ask("lyrics", track)?.toLyrics() }
+
+    override suspend fun credits(track: Track): List<CreditGroup> = awake { ask("credits", track)?.toCredits().orEmpty() }
+
+    // ---- Outro aparelho ----
+
+    override suspend fun moveTo(device: SpotifyDevice) {
+        val playing = state.value.isPlaying
+        if (device.name == soloist.deviceName) return comeBack(playing)
         starting?.cancel()
+        api.transfer(device.id, playing)
+        focus.abandon()
+        playingHere = playback.value.isPlaying && remote == null
+        remote = device
+        wanted = null
+        wantedTrack = null
+        publish()
+        delay(SETTLE_MS)
+        refreshRemote()
+    }
+
+    private suspend fun comeBack(playing: Boolean) {
+        connect()
+        soloist.send("activate")
+        for (attempt in 1..DEVICE_ATTEMPTS) {
+            val here = api.deviceId(soloist.deviceName)
+            if (here != null) {
+                if (playing && !focus.request()) throw SpotifyException("Outro app está usando o som.")
+                if (playing) keepAlive()
+                val away = remote
+                remote = null
+                try {
+                    api.transfer(here, playing)
+                } catch (e: SpotifyException) {
+                    remote = away
+                    throw e
+                }
+                return publish()
+            }
+            delay(1_000)
+        }
+        throw SpotifyException(NOT_LISTED)
+    }
+
+    override suspend fun refreshRemote() {
+        if (remote == null) return
+        val now = try { api.playing() } catch (_: SpotifyException) { return }
+        // Enquanto a resposta vinha, o som pode ter voltado para cá.
+        if (remote == null) return
+        val device = now?.optJSONObject("device")?.toDevice()
+        when {
+            // Voltou para cá pelo app do Spotify.
+            device?.name == soloist.deviceName -> {
+                remote = null
+                // O que o motor contou enquanto o som estava fora foi ignorado.
+                soloist.send("get_queue")
+            }
+            // Nada tocando em lugar nenhum: o aparelho desligou.
+            now == null -> {
+                remote = null
+                playback.value = playback.value.copy(status = "paused", speed = 0.0)
+            }
+            else -> {
+                if (device != null) remote = device
+                val playing = now.optBoolean("is_playing")
+                val before = playback.value.track?.uri
+                val track = now.optJSONObject("item")?.toTrack() ?: playback.value.track
+                playback.value = playback.value.copy(
+                    status = if (playing) "playing" else "paused", track = track, contextUri = now.optJSONObject("context")?.text("uri"),
+                    anchorMs = now.optLong("progress_ms"), anchorAt = System.currentTimeMillis(), speed = if (playing) 1.0 else 0.0,
+                    shuffle = now.optBoolean("shuffle_state"),
+                    repeat = when (now.text("repeat_state")) { "track" -> RepeatMode.ONE; "context" -> RepeatMode.ALL; else -> RepeatMode.OFF },
+                )
+                if (wanted == playing) wanted = null
+                if (before != track?.uri) readQueue(QUEUE_DELAY_MS)
+            }
+        }
+        publish()
+    }
+
+    /** Manda um botão para o outro aparelho. Falso quando o som sai deste. */
+    private fun away(method: String, path: String, vararg query: Pair<String, String>): Boolean {
+        val device = remote ?: return false
+        scope.launch {
+            try {
+                api.command(method, path, device.id, *query)
+                delay(SETTLE_MS)
+                refreshRemote()
+                // Estes mudam as próximas sem mudar a música.
+                if (remote != null && path in QUEUE_COMMANDS) readQueue(0)
+            } catch (e: SpotifyException) {
+                fail(e.message)
+            }
+        }
+        return true
+    }
+
+    private fun begin(first: Track?, shuffle: Boolean?, radio: Boolean = false, action: suspend () -> Unit) {
+        starting?.cancel()
+        radioOf = first?.title.takeIf { radio }
+        if (radio) playback.value = playback.value.copy(upcoming = emptyList())
+        val before = playback.value
+        // Repetindo, a rádio nunca seguiria adiante quando a lista acabasse.
+        choose(shuffle ?: before.shuffle, if (radio) RepeatMode.OFF else before.repeat)
         error = null
         wantedTrack = first
         replacedUri = playback.value.track?.uri
         setWanted(true)
-        if (!focus.request()) return fail("Outro app está usando o som.")
+        if (remote == null && !focus.request()) return fail("Outro app está usando o som.")
         keepAlive()
         starting = scope.launch {
             try {
-                connect()
-                if (shuffle != null) soloist.send("set_shuffle", "enabled" to shuffle)
+                if (remote == null) connect()
+                if (remote == null || before.shuffle != chosenShuffle) sendShuffle()
+                if (remote == null || before.repeat != chosenRepeat) sendRepeat()
                 action()
+                if (remote != null) {
+                    delay(SETTLE_MS)
+                    refreshRemote()
+                }
                 // O Soloist confirma por evento. Sem ele, o pedido se perdeu no caminho.
                 withTimeout(CONFIRM_MS) { playback.first { it.isPlaying && (first == null || arrived(it.track)) } }
                 wantedTrack = null
+                // Antes de tocar, o motor pode ter ignorado o aleatório e a repetição.
+                if (playback.value.shuffle != chosenShuffle) sendShuffle()
+                if (playback.value.repeat != chosenRepeat) sendRepeat()
                 publish()
             } catch (_: TimeoutCancellationException) {
                 fail("O Spotify não começou a tocar. Tente de novo.")
@@ -182,6 +352,7 @@ internal class SoloistPlayerController(
     }
 
     private suspend fun playOnline(request: JSONObject) {
+        remote?.let { return api.play(it.id, request) }
         if (soloist.load(request)) return
         soloist.send("activate")
         // Logo depois de ligar, o Spotify leva um instante para listar o aparelho.
@@ -190,7 +361,7 @@ internal class SoloistPlayerController(
             if (device != null) return api.play(device, request)
             delay(1_000)
         }
-        throw SpotifyException("O Spotify ainda não enxerga este aparelho. Tente de novo.")
+        throw SpotifyException(NOT_LISTED)
     }
 
     override fun togglePlayback() = if (state.value.isPlaying) pause() else start()
@@ -199,6 +370,11 @@ internal class SoloistPlayerController(
         val now = playback.value
         val again = resume
         when {
+            remote != null -> {
+                error = null
+                setWanted(true)
+                away("PUT", "play")
+            }
             soloist.isRunning && now.track != null && now.loggedIn == true -> {
                 error = null
                 setWanted(true)
@@ -225,15 +401,18 @@ internal class SoloistPlayerController(
     private fun hold() {
         starting?.cancel()
         setWanted(false)
-        soloist.send("pause")
+        if (!away("PUT", "pause")) soloist.send("pause")
     }
 
-    override fun next() { soloist.send("skip_next") }
-    override fun previous() { if (positionMs > RESTART_AFTER_MS) seekTo(0) else soloist.send("skip_prev") }
+    override fun next() { if (!away("POST", "next")) soloist.send("skip_next") }
+
+    override fun previous() {
+        if (positionMs > RESTART_AFTER_MS) seekTo(0) else if (!away("POST", "previous")) soloist.send("skip_prev")
+    }
 
     override fun seekTo(positionMs: Long) {
         val target = positionMs.coerceAtLeast(0)
-        if (!soloist.send("seek", "position_ms" to target)) return
+        if (!away("PUT", "seek", "position_ms" to "$target") && !soloist.send("seek", "position_ms" to target)) return
         playback.value = playback.value.copy(anchorMs = target, anchorAt = System.currentTimeMillis())
         publish()
     }
@@ -241,12 +420,37 @@ internal class SoloistPlayerController(
     /** A fila do Spotify só anda para a frente, uma música por vez. */
     override fun skipTo(entryId: Long) {
         val steps = state.value.queue.entries.indexOfFirst { it.id == entryId }
-        repeat(steps.coerceAtLeast(0)) { soloist.send("skip_next") }
+        repeat(steps.coerceAtLeast(0)) { next() }
     }
 
-    override fun setShuffle(enabled: Boolean) { soloist.send("set_shuffle", "enabled" to enabled) }
+    override fun setShuffle(enabled: Boolean) {
+        choose(enabled, playback.value.repeat)
+        publish()
+        sendShuffle()
+    }
 
     override fun setRepeat(mode: RepeatMode) {
+        choose(playback.value.shuffle, mode)
+        publish()
+        sendRepeat()
+    }
+
+    /** O botão muda na hora. Com o motor desligado, a escolha vale quando ele ligar. */
+    private fun choose(shuffle: Boolean, repeat: RepeatMode) {
+        chosenShuffle = shuffle
+        chosenRepeat = repeat
+        playback.value = playback.value.copy(shuffle = shuffle, repeat = repeat)
+    }
+
+    private fun sendShuffle() {
+        val enabled = chosenShuffle
+        if (!away("PUT", "shuffle", "state" to "$enabled")) soloist.send("set_shuffle", "enabled" to enabled)
+    }
+
+    private fun sendRepeat() {
+        val mode = chosenRepeat
+        val name = when (mode) { RepeatMode.OFF -> "off"; RepeatMode.ALL -> "context"; RepeatMode.ONE -> "track" }
+        if (away("PUT", "repeat", "state" to name)) return
         val (first, second) = when (mode) {
             RepeatMode.OFF -> ("set_repeat_track" to false) to ("set_repeat_context" to false)
             RepeatMode.ALL -> ("set_repeat_track" to false) to ("set_repeat_context" to true)
@@ -259,7 +463,7 @@ internal class SoloistPlayerController(
     override fun playNext(tracks: List<Track>) = addToQueue(tracks)
 
     override fun addToQueue(tracks: List<Track>) {
-        val sent = tracks.all { soloist.send("add_to_queue", "uri" to it.uri) }
+        val sent = tracks.all { away("POST", "queue", "uri" to it.uri) || soloist.send("add_to_queue", "uri" to it.uri) }
         if (!sent) fail("Toque algo do Spotify antes de montar a fila.")
     }
 
@@ -277,6 +481,7 @@ internal class SoloistPlayerController(
         starting?.cancel()
         focus.abandon()
         released = true
+        remote = null
         soloist.stop()
         publish()
     }
@@ -286,7 +491,11 @@ internal class SoloistPlayerController(
     private fun received(event: JSONObject) {
         when (event.optString("type")) {
             "playback_failed" -> return refused(event.text("reason"))
-            "queue_stale" -> return readQueue()
+            "queue_stale" -> return if (remote == null) readQueue(QUEUE_DELAY_MS) else Unit
+            "answer" -> {
+                questions[event.optInt("id")]?.complete(event)
+                return
+            }
             "friends" -> {
                 val list = event.optJSONArray("friends")
                 if (list != null) asked?.complete(readFriends(list, System.currentTimeMillis()))
@@ -296,7 +505,22 @@ internal class SoloistPlayerController(
         }
         val before = playback.value
         val now = before.after(event)
+        if (remote != null) {
+            // O motor daqui segue contando o próprio estado, parado. Só interessa se ele voltar a tocar.
+            val here = now.status == "playing" || now.status == "buffering"
+            if (event.optString("type") == "playback_state") {
+                if (here && !playingHere) scope.launch { refreshRemote() }
+                playingHere = here
+            }
+            playback.value = before.copy(loggedIn = now.loggedIn)
+            if (now.loggedIn != before.loggedIn) now.loggedIn?.let(onLogin)
+            return
+        }
         playback.value = now
+        // A fila do motor é a mais nova que existe.
+        if (event.optString("type") == "queue_changed") queue?.cancel()
+        // Uma lista escolhida em outro lugar encerra a rádio.
+        if (event.optString("type") == "context_changed" && now.contextUri != null && now.contextUri != before.contextUri) radioOf = null
         if (now.loggedIn == true && before.loggedIn != true) {
             // Antes do login ele recusa estas perguntas.
             soloist.send("get_state")
@@ -330,12 +554,14 @@ internal class SoloistPlayerController(
         )
     }
 
-    /** O librespot só conhece os endereços das próximas. Vários avisos seguidos viram um pedido só. */
-    private fun readQueue() {
+    /**
+     * As próximas pela Web API: as de outro aparelho, ou as daqui se o motor não conseguiu descrevê-las.
+     * O Spotify leva um instante para saber o que mudou, e vários avisos seguidos viram um pedido só.
+     */
+    private fun readQueue(waitMs: Long) {
         queue?.cancel()
         queue = scope.launch {
-            // O Spotify leva um instante para saber o que mudou aqui.
-            delay(QUEUE_DELAY_MS)
+            delay(waitMs)
             val next = try { api.queue() } catch (_: SpotifyException) { return@launch }
             playback.value = playback.value.copy(upcoming = next.mapIndexed { i, track -> QueueEntry(stableId("$i ${track.uri}"), track, i + 1) })
             publish()
@@ -346,12 +572,18 @@ internal class SoloistPlayerController(
     private fun arrived(track: Track?) = track != null && (track.uri == wantedTrack?.uri || track.uri != replacedUri)
 
     private fun stopped(expired: Boolean) {
+        questions.values.forEach { it.completeExceptionally(SpotifyException(NO_ANSWER)) }
+        asked?.completeExceptionally(SpotifyException(FRIENDS_FAILED))
+        // Com o som em outro aparelho, o motor daqui pode dormir.
+        if (remote != null) {
+            playback.value = playback.value.copy(loggedIn = null)
+            return onStopped(expired)
+        }
         val wasPlaying = state.value.isPlaying
         playback.value = SoloistPlayback(shuffle = playback.value.shuffle, repeat = playback.value.repeat)
         wanted = null
         wantedTrack = null
         queue?.cancel()
-        asked?.completeExceptionally(SpotifyException(FRIENDS_FAILED))
         onStopped(expired)
         // Desligado a pedido não é falha.
         if (wasPlaying && (expired || !released)) {
@@ -388,12 +620,13 @@ internal class SoloistPlayerController(
         val entries = if (current == null) emptyList() else {
             listOf(QueueEntry(stableId("atual ${current.uri}"), current, 0)) + if (wantedTrack == null) now.upcoming else emptyList()
         }
-        mutableState.value = PlayerState(PlayQueue(entries, 0, now.shuffle), playing, now.repeat, error, PlaybackSource.SPOTIFY)
+        mutableState.value = PlayerState(PlayQueue(entries, 0, now.shuffle), playing, now.repeat, error, PlaybackSource.SPOTIFY, radioOf.takeIf { current != null }, remote?.name)
         (sessionPlayer as SessionPlayer).refresh()
 
-        focus.watchHeadphones(playing)
-        if (playing) wake.acquire(WAKE_LIMIT_MS) else if (wake.isHeld) wake.release()
-        if (playing) {
+        val sounding = playing && remote == null
+        focus.watchHeadphones(sounding)
+        if (sounding) wake.acquire(WAKE_LIMIT_MS) else if (wake.isHeld) wake.release()
+        if (sounding) {
             idle?.cancel()
             idle = null
         } else if (idle == null && soloist.isRunning && now.loggedIn == true) {
@@ -528,7 +761,14 @@ internal class SoloistPlayerController(
         const val RESTART_AFTER_MS = 3_000L
         const val IDLE_MS = 5 * 60_000L
         const val FRIENDS_FAILED = "O Spotify não mostrou a atividade dos amigos agora."
+        const val NO_ANSWER = "O Spotify não respondeu agora. Tente de novo."
+        const val NOT_LISTED = "O Spotify ainda não enxerga este aparelho. Tente de novo."
         const val QUEUE_DELAY_MS = 1_500L
+        val QUEUE_COMMANDS = setOf("shuffle", "repeat", "queue")
+        const val ANSWER_MS = 12_000L
+
+        /** O Spotify leva um instante para contar o que mudou em outro aparelho. */
+        const val SETTLE_MS = 800L
 
         /** Renovado a cada evento. O limite só protege a bateria se algo travar. */
         const val WAKE_LIMIT_MS = 30 * 60_000L
